@@ -2661,7 +2661,7 @@ button:disabled{opacity:.45!important}
             <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
                 <div id="sync-card-anuncios-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V106</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V108</div>
                         <div id="sync-status-anuncios-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -18965,7 +18965,8 @@ v88CarregarGestaoLocal=async function(page=1,{silencioso=false}={}){
   if(gestaoCarregando)return;
   gestaoCarregando=true;
 
-  if(!silencioso)mostrarLoading('Carregando página da Gestão...');
+  const aviso=document.getElementById('gestao-paginacao-info');
+  if(aviso)aviso.textContent='Atualizando anúncios em segundo plano…';
 
   try{
     const seller=await sellerAtivoV90();
@@ -18988,12 +18989,18 @@ v88CarregarGestaoLocal=async function(page=1,{silencioso=false}={}){
       }
       if(gestaoStatusV76)p.set('status',gestaoStatusV76);
 
-      const r=await fetch(`${RENDER_URL}/api/scale/anuncios?${p.toString()}&_=${Date.now()}`,{
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),20000);
+      let r,json;
+      try{
+      r=await fetch(`${RENDER_URL}/api/scale/anuncios?${p.toString()}&_=${Date.now()}`,{
+        signal:controller.signal,
         cache:'no-store',
         headers:{Authorization:obterToken()}
       });
 
-      const json=await r.json().catch(()=>({}));
+      json=await r.json();
+      }finally{clearTimeout(timeout);}
 
       if(!r.ok)throw new Error(json.erro||`HTTP ${r.status}`);
 
@@ -19105,7 +19112,7 @@ v88CarregarGestaoLocal=async function(page=1,{silencioso=false}={}){
     toastV103('Erro ao carregar Gestão: '+e.message,'erro');
   }finally{
     gestaoCarregando=false;
-    if(!silencioso)esconderLoading();
+    if(aviso && aviso.textContent==='Atualizando anúncios em segundo plano…')aviso.textContent='Não foi possível atualizar. Tente novamente.';
   }
 };
 window.carregarGestaoEscala=v88CarregarGestaoLocal;
@@ -19197,10 +19204,12 @@ aplicarMudancasV32=async function(itens){
 
 /* ---------- Importação de anúncios sem getAll() ---------- */
 async function requisicaoSyncV104(path,body){
-  const r=await fetch(`${RENDER_URL}/api/v104/anuncios/${path}`,{method:'POST',credentials:'include',headers:{Authorization:obterToken(),'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let r;
+  try{r=await fetch(`${RENDER_URL}/api/v104/anuncios/${path}`,{method:'POST',credentials:'include',headers:{Authorization:obterToken(),'Content-Type':'application/json'},body:JSON.stringify(body)});}
+  catch(cause){const e=new Error('Conexão com servidor indisponível.');e.retryable=true;throw e;}
   const d=await r.json().catch(()=>({}));
   if(d.cursor_expirado)return d;
-  if(!r.ok)throw new Error(d.erro||`HTTP ${r.status}`);
+  if(!r.ok){const e=new Error(d.erro||`HTTP ${r.status}`);e.retryable=Boolean(d.retryable)||[502,504,429].includes(r.status)||/ENOTFOUND|EAI_AGAIN|ECONNRESET|connection terminated|timeout exceeded/i.test(e.message);throw e;}
   return d;
 }
 async function limparCacheExcluidosV104(seller){
@@ -19232,7 +19241,27 @@ sincronizarAnunciosDiretoV88=async function({retomarAutomatico=false}={}){
     run=crypto.randomUUID();
     while(!syncV88Abortar){
       atualizarProgressoV26('anuncios',{status:'running',atual:processed,total,mensagem:'Sincronização incremental · lote de até 500'});
-      const d=await requisicaoSyncV104('lote',{run,scroll_id:scroll});
+      let d;
+      try{d=await requisicaoSyncV104('lote',{run,scroll_id:scroll});}
+      catch(e){
+        if(!e.retryable)throw e;
+        let pronto=false;
+        for(let tentativa=1;tentativa<=20&&!syncV88Abortar;tentativa++){
+          const segundos=Math.min(60,15*tentativa);
+          atualizarProgressoV26('anuncios',{status:'running',atual:processed,total,mensagem:`Conexão indisponível · nova tentativa em ${segundos}s (${tentativa}/20) · dados preservados`});
+          await new Promise(r=>setTimeout(r,segundos*1000));
+          if(syncV88Abortar)break;
+          try{await requisicaoSyncV104('pronto',{});pronto=true;break;}
+          catch(f){if(!f.retryable)throw f;}
+        }
+        if(syncV88Abortar)break;
+        if(!pronto)throw new Error('Banco indisponível após 20 tentativas. Verifique o Render e clique em Puxar anúncios.');
+        if(++restarts>20)throw new Error('Conexão instável. Dados preservados; tente novamente quando o Render estabilizar.');
+        // A requisição anterior pode ter avançado o cursor antes da falha.
+        // Nunca reutilizar um cursor de resultado incerto: reiniciar a leitura de IDs.
+        run=crypto.randomUUID();scroll=null;processed=0;
+        continue;
+      }
       if(d.cursor_expirado){if(++restarts>3)throw new Error('Cursor instável. Tente novamente.');run=crypto.randomUUID();scroll=null;continue;}
       if(seller&&seller!==String(d.seller_id))throw new Error('Conta alterada durante sincronização.');
       seller=String(d.seller_id);total=d.total;processed=d.processed;
