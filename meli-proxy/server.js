@@ -709,7 +709,7 @@ app.get('/api/healthz',(req,res)=>{
     res.json({
         ok:true,
         service:'ML Hub Pro',
-        version: 'ml-hub-pro-v103-scale-300k-professional',
+        version: 'ml-hub-pro-v109-scale-300k-professional',
         auth_configured:ML_HUB_SAAS_AUTH,
         oauth_configured:Boolean(ML_APP_CLIENT_ID&&ML_APP_CLIENT_SECRET&&ML_APP_REDIRECT_URI),
         token_encryption:Boolean(ML_HUB_TOKEN_ENCRYPTION_KEY)
@@ -5701,7 +5701,7 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
         const known=new Set(existing.rows.map(x=>x.item_id));
         const novos=lista.filter(id=>!known.has(id));
         if(novos.length){
-            const {mapa}=await buscarItensBulkFreteRapido(token,novos,8,true);
+            const {mapa}=await buscarItensBulkFreteRapido(token,novos,4,true);
             const raws=novos.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
             if(raws.length)await upsertItensDb(seller,raws);
             if(raws.length!==novos.length)console.warn('[V106] Detalhes pendentes:',novos.length-raws.length);
@@ -5714,23 +5714,12 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
         let pending=Number((await dbQuery(`SELECT count(*)::int n FROM ml_sync_incremental_v104 v WHERE v.seller_id=$1 AND v.run=$2 AND NOT EXISTS(SELECT 1 FROM ml_items m WHERE m.seller_id=v.seller_id AND m.item_id=v.item_id)`,[seller,run])).rows[0].n);
         if(done && pending===0){
             if(count!==total || total===null)throw new Error('Contagem divergente: nenhuma exclusão executada.');
-            // Verify absent records individually before deleting; only explicit deleted status or 404/410.
-            let after='';
-            while(true){
-                const candidates=await dbQuery(`SELECT item_id FROM ml_items m WHERE seller_id=$1 AND item_id>$3 AND NOT EXISTS(SELECT 1 FROM ml_sync_incremental_v104 v WHERE v.seller_id=$1 AND v.run=$2 AND v.item_id=m.item_id) ORDER BY item_id LIMIT 100`,[seller,run,after]);
-                if(!candidates.rows.length)break;
-                for(const row of candidates.rows){
-                    after=row.item_id;
-                    const r=await mlFetchFreteComTimeout(`${ML_API}/items/${encodeURIComponent(after)}`,token,15000);
-                    const data=await jsonSeguro(r);
-                    if(r.status===404||r.status===410||(r.ok&&Array.isArray(data?.sub_status)&&data.sub_status.includes('deleted'))){
-                        const del=await dbQuery(`DELETE FROM ml_items WHERE seller_id=$1 AND item_id=$2`,[seller,after]);removed+=del.rowCount;
-                    }
-                }
-            }
-            await dbQuery(`DELETE FROM ml_sync_incremental_v104 WHERE seller_id=$1 AND (run=$2 OR created_at<NOW()-INTERVAL '1 day')`,[seller,run]);
+            await dbQuery(`CREATE TABLE IF NOT EXISTS ml_sync_complete_v109(seller_id bigint NOT NULL,run text NOT NULL,completed_at timestamptz DEFAULT NOW(),PRIMARY KEY(seller_id,run))`);
+            await dbQuery(`INSERT INTO ml_sync_complete_v109(seller_id,run) VALUES($1,$2) ON CONFLICT DO NOTHING`,[seller,run]);
+
         }
-        res.json({sucesso:true,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed,pending});
+        const saved=Number((await dbQuery('SELECT count(*)::int n FROM ml_items WHERE seller_id=$1',[seller])).rows[0].n);
+        res.json({sucesso:true,saved,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed,pending});
     }catch(e){
         if(erroPostgresTemporarioV80(e)){
             console.warn('[V108 SYNC] PostgreSQL indisponível:',e.code||e.message);
@@ -5740,6 +5729,24 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
         respostaErro(res,503,String(e.message||e));
     }
     finally{if(locked)syncLocksV104.delete(seller);}
+});
+app.post('/api/v104/anuncios/limpar109',async(req,res)=>{
+    try{
+        const token=obterToken(req); if(!token)return respostaErro(res,401,'Token ausente.');
+        const seller=String((await usuarioML(token)).id),run=String(req.body?.run||''),after=String(req.body?.after||'');
+        const proof=await dbQuery(`SELECT 1 FROM ml_sync_complete_v109 WHERE seller_id=$1 AND run=$2 AND completed_at>NOW()-INTERVAL '1 day'`,[seller,run]);
+        if(!proof.rowCount)return respostaErro(res,409,'Leitura completa não confirmada.');
+        const candidates=await dbQuery(`SELECT item_id FROM ml_items m WHERE seller_id=$1 AND item_id>$3 AND NOT EXISTS(SELECT 1 FROM ml_sync_incremental_v104 v WHERE v.seller_id=$1 AND v.run=$2 AND v.item_id=m.item_id) ORDER BY item_id LIMIT 10`,[seller,run,after]);
+        const removed=[];
+        for(const row of candidates.rows){
+            const r=await mlFetchFreteComTimeout(`${ML_API}/items/${encodeURIComponent(row.item_id)}`,token,8000);
+            const d=await jsonSeguro(r);
+            if(r.status===404||r.status===410||(r.ok&&Array.isArray(d?.sub_status)&&d.sub_status.includes('deleted'))){
+                await dbQuery('DELETE FROM ml_items WHERE seller_id=$1 AND item_id=$2',[seller,row.item_id]);removed.push(row.item_id);
+            }else if(!r.ok)throw new Error('Falha temporária na confirmação: HTTP '+r.status);
+        }
+        res.json({sucesso:true,seller_id:seller,removed,after:candidates.rows.at(-1)?.item_id||after,done:candidates.rows.length<10});
+    }catch(e){res.status(503).json({sucesso:false,retryable:true,erro:String(e.message||e)});}
 });
 app.post('/api/v104/anuncios/pronto',async(req,res)=>{
     try{
