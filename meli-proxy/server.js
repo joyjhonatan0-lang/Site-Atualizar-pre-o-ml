@@ -5671,65 +5671,7 @@ async function sellerIdRequestV103(req,token){
 ========================================================= */
 // V104: incremental, bounded scan; PostgreSQL is authoritative.
 const syncLocksV104=new Set();
-app.post('/api/v104/anuncios/lote',async(req,res)=>{
-    const token=obterToken(req);
-    if(!token)return respostaErro(res,401,'Token não fornecido.');
-    if(!db)return respostaErro(res,503,'PostgreSQL obrigatório.');
-    let seller,locked=false;
-    try{
-        seller=String((await usuarioML(token)).id);
-        if(syncLocksV104.has(seller))return respostaErro(res,409,'Sincronização concorrente.');
-        syncLocksV104.add(seller);locked=true;
-        const run=String(req.body?.run||'');
-        if(!/^[a-f0-9-]{36}$/i.test(run))return respostaErro(res,400,'Identificador inválido.');
-        await dbQuery('SELECT 1',[],{tentativas:2});
-        await dbQuery(`CREATE TABLE IF NOT EXISTS ml_sync_incremental_v104(seller_id bigint NOT NULL,run text NOT NULL,item_id text NOT NULL,created_at timestamptz DEFAULT NOW(),PRIMARY KEY(seller_id,run,item_id))`);
-        let scroll=String(req.body?.scroll_id||'')||null;
-        const ids=new Set();let total=null,done=false;
-        for(let i=0;i<5;i++){
-            const page=await buscarPaginaScanV84({sellerId:seller,token,scrollId:scroll});
-            if(page.cursor_expirado)return res.status(409).json({cursor_expirado:true});
-            if(total===null)total=page.total;
-            if(page.total!==total) return res.status(409).json({cursor_expirado:true});
-            for(const id of page.results)ids.add(id);
-            scroll=page.scroll_id;
-            if(!page.results.length){done=true;break;}
-            if(!scroll)throw new Error('Scan incompleto: cursor ausente.');
-        }
-        const lista=[...ids];
-        const existing=await dbQuery(`SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])`,[seller,lista]);
-        const known=new Set(existing.rows.map(x=>x.item_id));
-        const novos=lista.filter(id=>!known.has(id));
-        if(novos.length){
-            const {mapa}=await buscarItensBulkFreteRapido(token,novos,4,true);
-            const raws=novos.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
-            if(raws.length)await upsertItensDb(seller,raws);
-            if(raws.length!==novos.length)console.warn('[V106] Detalhes pendentes:',novos.length-raws.length);
-        }
-        await dbQuery(`INSERT INTO ml_sync_incremental_v104(seller_id,run,item_id) SELECT $1,$2,x FROM unnest($3::text[]) x ON CONFLICT DO NOTHING`,[seller,run,lista]);
-        const count=Number((await dbQuery(`SELECT count(*)::int n FROM ml_sync_incremental_v104 WHERE seller_id=$1 AND run=$2`,[seller,run])).rows[0].n);
-        // Return compact rows, not full raw JSON; browser only inserts missing records.
-        const rows=await dbQuery(`SELECT item_id id,title,sku,price::float8 price,available_quantity,sold_quantity,status,listing_type_id,category_id,thumbnail,permalink,ml_updated_at last_updated,sale_fee::float8 sale_fee,commission_percentage::float8 commission_percentage,shipping_cost::float8 shipping_cost,free_shipping,net_received::float8 net_received FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])`,[seller,lista]);
-        let removed=0;
-        let pending=Number((await dbQuery(`SELECT count(*)::int n FROM ml_sync_incremental_v104 v WHERE v.seller_id=$1 AND v.run=$2 AND NOT EXISTS(SELECT 1 FROM ml_items m WHERE m.seller_id=v.seller_id AND m.item_id=v.item_id)`,[seller,run])).rows[0].n);
-        if(done && pending===0){
-            if(count!==total || total===null)throw new Error('Contagem divergente: nenhuma exclusão executada.');
-            await dbQuery(`CREATE TABLE IF NOT EXISTS ml_sync_complete_v109(seller_id bigint NOT NULL,run text NOT NULL,completed_at timestamptz DEFAULT NOW(),PRIMARY KEY(seller_id,run))`);
-            await dbQuery(`INSERT INTO ml_sync_complete_v109(seller_id,run) VALUES($1,$2) ON CONFLICT DO NOTHING`,[seller,run]);
-
-        }
-        const saved=Number((await dbQuery('SELECT count(*)::int n FROM ml_items WHERE seller_id=$1',[seller])).rows[0].n);
-        res.json({sucesso:true,saved,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed,pending});
-    }catch(e){
-        if(erroPostgresTemporarioV80(e)){
-            console.warn('[V108 SYNC] PostgreSQL indisponível:',e.code||e.message);
-            res.set('Retry-After','15');
-            return res.status(503).json({sucesso:false,erro:'PostgreSQL temporariamente indisponível.',retryable:true,restart_scan:true});
-        }
-        respostaErro(res,503,String(e.message||e));
-    }
-    finally{if(locked)syncLocksV104.delete(seller);}
-});
+app.post('/api/v104/anuncios/lote',(req,res)=>respostaErro(res,409,'Atualize o site para V110; sincronização centralizada no servidor.'));
 app.post('/api/v104/anuncios/limpar109',async(req,res)=>{
     try{
         const token=obterToken(req); if(!token)return respostaErro(res,401,'Token ausente.');
@@ -7861,7 +7803,7 @@ async function syncWorkerDedicadoV76(){
                             status=$2,
                             locked_at=NULL,
                             message=$3,
-                            available_at=NOW()+INTERVAL '2 seconds',
+                            available_at=NOW()+INTERVAL '30 seconds',
                             updated_at=NOW(),
                             finished_at=CASE WHEN $2='failed' THEN NOW() ELSE NULL END
                           WHERE id=$1
@@ -7881,35 +7823,7 @@ async function syncWorkerDedicadoV76(){
 }
 
 
-let syncWakeV79=false;
-async function acordarSyncV79(){
-    if(syncWakeV79||!db||!ML_WORKER_ENABLED)return;
-    syncWakeV79=true;
-    setImmediate(async()=>{
-        try{
-            const job=await claimJobTipoV76('full_sync');
-            if(job){
-                try{await processarSyncCompleto(job)}
-                catch(e){
-                    const dbTemp=erroPostgresTemporarioV80(e);
-                    const retry=dbTemp || Number(job.attempts||0)<20;
-                    try{
-                        await dbQuery(`
-                          UPDATE ml_jobs SET status=$2,locked_at=NULL,available_at=NOW()+INTERVAL '2 seconds',
-                            message=$3,updated_at=NOW(),finished_at=CASE WHEN $2='failed' THEN NOW() ELSE NULL END
-                          WHERE id=$1
-                        `,[job.id,retry?'queued':'failed',
-                           dbTemp?'PostgreSQL reiniciando. Retomada automática ativa.':String(e.message||e).slice(0,500)]);
-                    }catch(e2){
-                        if(!erroPostgresTemporarioV80(e2))console.error('[SYNC WAKE V80 REQUEUE]',e2.message);
-                    }
-                }
-            }
-        }catch(e){console.error('[SYNC WAKE V84]',e.message)}
-        finally{syncWakeV79=false}
-    });
-}
-
+async function acordarSyncV79(){ /* worker dedicado consulta a fila */ }
 
 function erroCursorScanV84(status,data){
     const txt=(String(data?.message||'')+' '+String(data?.error||'')+' '+JSON.stringify(data?.cause||[])).toLowerCase();
@@ -7977,239 +7891,51 @@ async function buscarPaginaScanV84({sellerId,token,scrollId}){
 }
 
 async function processarSyncCompleto(job) {
-    const token=await obterTokenPersistenteParaSeller(job.seller_id);
-    if(!token)throw new Error('Token Mercado Livre indisponível para o seller do job.');
-
-    const TAMANHO_LOTE=500;
-
-    let scrollId=job.cursor||null;
-    let total=Number(job.progress_total||0);
-    let errors=Number(job.errors||0);
-    let removidos=0;
-
-    /*
-      O contador verdadeiro vem da tabela ml_sync_seen. Isso resolve o caso em que
-      o processo caiu depois de salvar o lote mas antes de atualizar ml_jobs.
-    */
-    let seenCount=Number((await dbQuery(
-        `SELECT COUNT(*)::int total FROM ml_sync_seen WHERE job_id=$1`,
-        [job.id]
-    )).rows[0]?.total||0);
-
-    let processed=Math.max(Number(job.processed||0),seenCount);
-
-    if(processed===0 && !scrollId){
-        await dbQuery(`DELETE FROM ml_sync_seen WHERE job_id=$1`,[job.id]);
-        seenCount=0;
+    const seller=String(job.seller_id), token=await obterTokenPersistenteParaSeller(seller);
+    if(!token)throw new Error('Token persistente indisponível; reconecte a conta.');
+    // Cada tentativa faz uma leitura completa dos IDs; detalhes existentes não são baixados.
+    await dbQuery('DELETE FROM ml_sync_seen WHERE job_id=$1',[job.id]);
+    let scroll=null,total=null,done=false,processed=0,pending=0;
+    while(!done){
+        const ids=new Set();
+        for(let i=0;i<5;i++){
+            const page=await buscarPaginaScanV84({sellerId:seller,token,scrollId:scroll});
+            if(page.cursor_expirado)throw new Error('Cursor expirado; nova leitura automática.');
+            if(total===null)total=page.total;
+            if(page.total!==total)throw new Error('Total alterado durante leitura; nova tentativa.');
+            for(const id of page.results)ids.add(id);
+            scroll=page.scroll_id;
+            if(!page.results.length){done=true;break;}
+            if(!scroll)throw new Error('Cursor ausente.');
+        }
+        const lista=[...ids];
+        const known=new Set((await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])',[seller,lista])).rows.map(x=>x.item_id));
+        const novos=lista.filter(id=>!known.has(id));
+        if(novos.length){
+            const {mapa}=await buscarItensBulkFreteRapido(token,novos,4,true);
+            const raws=novos.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
+            if(raws.length)await upsertItensDb(seller,raws);
+        }
+        await dbQuery('INSERT INTO ml_sync_seen(job_id,seller_id,item_id) SELECT $1,$2,x FROM unnest($3::text[]) x ON CONFLICT DO NOTHING',[job.id,seller,lista]);
+        const stats=(await dbQuery(`SELECT count(*)::int n,count(*) FILTER (WHERE m.item_id IS NULL)::int pending FROM ml_sync_seen v LEFT JOIN ml_items m ON m.seller_id=v.seller_id AND m.item_id=v.item_id WHERE v.job_id=$1`,[job.id])).rows[0];
+        processed=stats.n;pending=stats.pending;
+        await dbQuery(`UPDATE ml_jobs SET progress_current=$2,processed=$2,progress_total=$3,errors=$4,cursor=NULL,message=$5,updated_at=NOW() WHERE id=$1`,[job.id,processed-pending,total,pending,`Lote de 500 · ${processed} IDs lidos · ${pending} pendentes`]);
     }
-
-    await dbQuery(`
-      UPDATE ml_jobs SET
-        status='running',
-        processed=$2,
-        progress_current=$2,
-        message=$3,
-        updated_at=NOW()
-      WHERE id=$1
-    `,[job.id,processed,
-       processed
-         ? `Retomando sincronização do ponto salvo · ${processed.toLocaleString('pt-BR')} anúncio(s) concluído(s).`
-         : 'Iniciando sincronização em lotes de 500 anúncios.'
-    ]);
-
-    let terminou=false;
-    let paginasDesdeHeartbeat=0;
-    let reiniciosCursor=0;
-
-    while(!terminou){
-        const idsLote=[];
-        let paginasLote=0;
-
-        /*
-          Coleta até 500 IDs NOVOS. Quando o scroll expira, reiniciamos o scan
-          do começo, mas pulamos tudo que já está em ml_sync_seen. Assim a carga
-          continua logicamente do ponto salvo sem perder nem duplicar anúncios.
-        */
-        while(idsLote.length<TAMANHO_LOTE && !terminou){
-            let pagina=await buscarPaginaScanV84({
-                sellerId:job.seller_id,
-                token,
-                scrollId
-            });
-
-            if(pagina.cursor_expirado){
-                reiniciosCursor++;
-                scrollId=null;
-
-                await dbQuery(`
-                  UPDATE ml_jobs SET
-                    cursor=NULL,
-                    message=$2,
-                    updated_at=NOW()
-                  WHERE id=$1
-                `,[job.id,
-                   `Cursor do Mercado Livre expirou. Reconstruindo automaticamente a posição salva (${processed.toLocaleString('pt-BR')} já concluídos).`
-                ]);
-
-                // Evita loop infinito se a API rejeitar repetidamente um cursor.
-                if(reiniciosCursor>10){
-                    throw new Error('O Mercado Livre invalidou o cursor repetidas vezes. A sincronização será retomada automaticamente.');
-                }
-                continue;
-            }
-
-            if(total<=0 && pagina.total>0){
-                total=pagina.total;
-                await dbQuery(`
-                  UPDATE ml_jobs SET progress_total=$2,updated_at=NOW() WHERE id=$1
-                `,[job.id,total]);
-            }
-
-            const idsPagina=pagina.results;
-            paginasLote++;
-            paginasDesdeHeartbeat++;
-
-            if(!idsPagina.length){
-                terminou=true;
-                scrollId=null;
-                break;
-            }
-
-            /*
-              Consulta os IDs já confirmados neste mesmo job.
-              Na retomada após restart/cursor expirado, isso evita baixar tudo de novo.
-            */
-            const ja=await dbQuery(`
-              SELECT item_id
-              FROM ml_sync_seen
-              WHERE job_id=$1 AND item_id=ANY($2::text[])
-            `,[job.id,idsPagina]);
-
-            const vistos=new Set(ja.rows.map(r=>String(r.item_id)));
-            for(const id of idsPagina){
-                if(!vistos.has(String(id)) && !idsLote.includes(String(id))){
-                    idsLote.push(String(id));
-                    if(idsLote.length>=TAMANHO_LOTE)break;
-                }
-            }
-
-            scrollId=pagina.scroll_id||null;
-            if(!scrollId){
-                terminou=true;
-                break;
-            }
-
-            if(paginasDesdeHeartbeat>=5){
-                paginasDesdeHeartbeat=0;
-                await dbQuery(`
-                  UPDATE ml_jobs SET
-                    cursor=$2,
-                    processed=$3,
-                    progress_current=$3,
-                    progress_total=CASE WHEN $4>0 THEN $4 ELSE progress_total END,
-                    message=$5,
-                    updated_at=NOW()
-                  WHERE id=$1
-                `,[job.id,scrollId,processed,total,
-                   `Lendo Mercado Livre · próximo lote ${idsLote.length.toLocaleString('pt-BR')}/${TAMANHO_LOTE.toLocaleString('pt-BR')} · ${processed.toLocaleString('pt-BR')} já salvos`
-                ]);
-            }
+    if(processed!==total||pending)throw new Error(`Leitura incompleta: ${processed}/${total}, ${pending} pendentes. Dados preservados.`);
+    let after='',removed=0;
+    while(true){
+        const rows=(await dbQuery(`SELECT item_id FROM ml_items m WHERE seller_id=$1 AND item_id>$3 AND NOT EXISTS(SELECT 1 FROM ml_sync_seen v WHERE v.job_id=$2 AND v.item_id=m.item_id) ORDER BY item_id LIMIT 10`,[seller,job.id,after])).rows;
+        if(!rows.length)break;
+        for(const row of rows){
+            const r=await mlFetchFreteComTimeout(`${ML_API}/items/${encodeURIComponent(row.item_id)}`,token,8000);
+            const d=await jsonSeguro(r);
+            if(r.status===404||r.status===410||(r.ok&&Array.isArray(d?.sub_status)&&d.sub_status.includes('deleted'))){await dbQuery('DELETE FROM ml_items WHERE seller_id=$1 AND item_id=$2',[seller,row.item_id]);removed++;}
+            else if(!r.ok)throw new Error('Falha na confirmação de exclusão: '+r.status);
+            after=row.item_id;
         }
-
-        if(!idsLote.length){
-            if(terminou)break;
-            continue;
-        }
-
-        await dbQuery(`
-          UPDATE ml_jobs SET
-            cursor=$2,
-            message=$3,
-            updated_at=NOW()
-          WHERE id=$1
-        `,[job.id,scrollId,
-           `Baixando detalhes de ${idsLote.length.toLocaleString('pt-BR')} anúncio(s) · lote de 500`
-        ]);
-
-        const detalhes=await buscarItensBulkFreteRapido(token,idsLote);
-        const itens=idsLote.map(id=>detalhes.mapa[String(id)]).filter(Boolean);
-
-        if(itens.length){
-            await upsertItensDb(job.seller_id,itens);
-        }
-
-        /*
-          Mesmo um anúncio permanentemente indisponível precisa ser contabilizado
-          como "visitado"; caso contrário uma retomada ficaria presa nele para sempre.
-          As falhas ficam registradas em errors.
-        */
-        await dbQuery(`
-          INSERT INTO ml_sync_seen(job_id,seller_id,item_id)
-          SELECT $1,$2,x
-          FROM unnest($3::text[]) AS x
-          ON CONFLICT(job_id,item_id) DO NOTHING
-        `,[job.id,job.seller_id,idsLote]);
-
-        const falhasLote=Math.max(0,idsLote.length-itens.length);
-        errors+=falhasLote;
-
-        // Recalcula do banco para checkpoint idempotente.
-        processed=Number((await dbQuery(
-            `SELECT COUNT(*)::int total FROM ml_sync_seen WHERE job_id=$1`,
-            [job.id]
-        )).rows[0]?.total||processed+idsLote.length);
-
-        const totalExibido=total>0?total:processed;
-        const pct=totalExibido?Math.min(100,Math.round(processed/totalExibido*100)):0;
-
-        /*
-          CHECKPOINT PROFISSIONAL:
-          cursor + quantidade + erros são persistidos somente depois que o lote
-          foi salvo. Se Node/Render/PostgreSQL cair depois daqui, volta exatamente
-          para este checkpoint.
-        */
-        await dbQuery(`
-          UPDATE ml_jobs SET
-            status='running',
-            processed=$2,
-            progress_current=$2,
-            progress_total=CASE WHEN $3>0 THEN $3 ELSE progress_total END,
-            errors=$4,
-            cursor=$5,
-            message=$6,
-            updated_at=NOW()
-          WHERE id=$1
-        `,[job.id,processed,total,errors,scrollId,
-           `Lote concluído · ${processed.toLocaleString('pt-BR')}/${totalExibido.toLocaleString('pt-BR')} · ${pct}% · ${itens.length.toLocaleString('pt-BR')} salvos${falhasLote?` · ${falhasLote} não retornados pelo ML`:''}`
-        ]);
+        await dbQuery('UPDATE ml_jobs SET updated_at=NOW(),message=$2 WHERE id=$1',[job.id,'Confirmando exclusões locais']);
     }
-
-    /*
-      A exclusão local só acontece no final de uma varredura realmente concluída.
-      Durante pausas/restarts, nenhum anúncio existente é apagado.
-    */
-    // Legacy jobs cannot safely prove scan completeness. V104 performs confirmed deletion.
-    removidos=0;
-
-    await dbQuery(`DELETE FROM ml_sync_seen WHERE job_id=$1`,[job.id]);
-
-    const finalTotal=total>0?total:processed;
-
-    await dbQuery(`
-      UPDATE ml_jobs SET
-        status='completed',
-        progress_current=$2,
-        progress_total=$3,
-        processed=$2,
-        errors=$4,
-        cursor=NULL,
-        message=$5,
-        finished_at=NOW(),
-        updated_at=NOW()
-      WHERE id=$1
-    `,[job.id,processed,finalTotal,errors,
-       `Concluído: ${processed.toLocaleString('pt-BR')} anúncio(s) percorridos em lotes de 500 · ${errors.toLocaleString('pt-BR')} detalhe(s) não retornado(s) · ${removidos.toLocaleString('pt-BR')} removido(s) da base local.`
-    ]);
+    await dbQuery(`UPDATE ml_jobs SET status='completed',progress_current=$2,processed=$2,progress_total=$2,errors=0,cursor=NULL,locked_at=NULL,message=$3,finished_at=NOW(),updated_at=NOW() WHERE id=$1`,[job.id,total,`Concluído · ${total} anúncios · ${removed} exclusões confirmadas`]);
 }
 
 async function obterTokenPersistenteParaSeller(sellerId) {
@@ -13731,130 +13457,24 @@ app.post('/api/scale/sync/cancel',async(req,res)=>{
 });
 
 app.post('/api/scale/sync',async(req,res)=>{
-    const token=obterToken(req);
-    if(!token)return respostaErro(res,401,'Token não fornecido.');
-    if(!db)return respostaErro(res,503,'PostgreSQL não configurado. Adicione DATABASE_URL no Render.');
-
+    const token=obterToken(req);if(!token)return respostaErro(res,401,'Token ausente.');
+    if(!db||!ML_WORKER_ENABLED)return respostaErro(res,503,'Worker indisponível.');
+    let client;
     try{
-        const me=await usuarioML(token);
-        const sellerId=me.id;
-
-        // Se o processo morreu com job "running", libera para retomada.
-        await dbQuery(`
-          UPDATE ml_jobs SET
-            status='queued',
-            locked_at=NULL,
-            available_at=NOW(),
-            message='Servidor reiniciado. Retomada automática a partir do checkpoint.',
-            updated_at=NOW()
-          WHERE seller_id=$1
-            AND type='full_sync'
-            AND status='running'
-            AND updated_at<NOW()-INTERVAL '45 seconds'
-        `,[sellerId]);
-
-        // 1) Se já existe queued/running, usa o MESMO job.
-        const ativo=await dbQuery(`
-          SELECT *
-          FROM ml_jobs
-          WHERE seller_id=$1
-            AND type='full_sync'
-            AND status IN ('queued','running')
-          ORDER BY id DESC
-          LIMIT 1
-        `,[sellerId]);
-
-        if(ativo.rows.length){
-            acordarSyncV79();
-            return res.status(202).json({
-                sucesso:true,
-                job:ativo.rows[0],
-                retomado:true,
-                batch_size:1000,
-                mensagem:'Sincronização já está em andamento. O sistema continuará do checkpoint salvo.'
-            });
-        }
-
-        // 2) Qualquer job falho/cancelado que tenha progresso vira retomada.
-        const anterior=await dbQuery(`
-          SELECT j.*,
-                 (SELECT COUNT(*)::int FROM ml_sync_seen s WHERE s.job_id=j.id) AS seen_total
-          FROM ml_jobs j
-          WHERE j.seller_id=$1
-            AND j.type='full_sync'
-            AND j.status='failed'
-          ORDER BY j.id DESC
-          LIMIT 1
-        `,[sellerId]);
-
-        if(anterior.rows.length){
-            const j=anterior.rows[0];
-            const visto=Math.max(Number(j.processed||0),Number(j.seen_total||0));
-
-            const r=await dbQuery(`
-              UPDATE ml_jobs SET
-                status='queued',
-                attempts=0,
-                available_at=NOW(),
-                locked_at=NULL,
-                finished_at=NULL,
-                processed=$2,
-                progress_current=$2,
-                message=$3,
-                updated_at=NOW()
-              WHERE id=$1
-              RETURNING *
-            `,[j.id,visto,
-               `Retomada preparada · ${visto.toLocaleString('pt-BR')} anúncio(s) já concluído(s). Se o cursor expirou, ele será reconstruído automaticamente sem perder o progresso.`
-            ]);
-
-            acordarSyncV79();
-
-            return res.status(202).json({
-                sucesso:true,
-                job:r.rows[0],
-                retomado:true,
-                batch_size:1000,
-                mensagem:'Retomando a sincronização do último checkpoint salvo.'
-            });
-        }
-
-        // 3) Nova varredura.
-        const job=await criarJob(sellerId,'full_sync',{
-            source:'manual_v84',
-            batch_size:1000,
-            resume_strategy:'seen_checkpoint'
-        });
-
-        const jr=await dbQuery(`
-          UPDATE ml_jobs SET
-            message='Preparando primeiro lote de até 1.000 anúncios.',
-            progress_current=0,
-            processed=0,
-            errors=0,
-            cursor=NULL,
-            updated_at=NOW()
-          WHERE id=$1
-          RETURNING *
-        `,[job.id]);
-
-        acordarSyncV79();
-
-        return res.status(202).json({
-            sucesso:true,
-            job:jr.rows[0],
-            retomado:false,
-            batch_size:1000,
-            mensagem:'Sincronização iniciada em lotes de 1.000 com checkpoint automático.'
-        });
-    }catch(e){
-        console.error('[SYNC V84 START]',e);
-        respostaErro(res,erroPostgresTemporarioV80(e)?503:500,
-            erroPostgresTemporarioV80(e)
-              ? 'PostgreSQL temporariamente indisponível. Tente novamente em alguns segundos; o progresso salvo não será perdido.'
-              : e.message
-        );
-    }
+        const seller=String((await usuarioML(token)).id);
+        if(!await obterTokenPersistenteParaSeller(seller))return respostaErro(res,401,'Reconecte a conta para habilitar o processamento no servidor.');
+        client=await db.connect();await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['sync110:'+seller]);
+        let r=await client.query("SELECT * FROM ml_jobs WHERE seller_id=$1 AND type='full_sync' AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",[seller]);
+        if(!r.rows.length)r=await client.query("INSERT INTO ml_jobs(seller_id,type,payload) VALUES($1,'full_sync',$2) RETURNING *",[seller,{source:'v110',batch_size:500}]);
+        await client.query('COMMIT');res.status(202).json({sucesso:true,job:r.rows[0]});
+    }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});respostaErro(res,503,e.message);}finally{if(client)client.release();}
+});
+app.get('/api/v110/sync/status',async(req,res)=>{
+    try{const token=obterToken(req);if(!token)return respostaErro(res,401,'Token ausente.');
+    const seller=String((await usuarioML(token)).id);
+    const r=await dbQuery("SELECT id,status,progress_current,progress_total,errors,message FROM ml_jobs WHERE seller_id=$1 AND type='full_sync' ORDER BY CASE WHEN status IN ('running','queued') THEN 0 ELSE 1 END,id DESC LIMIT 1",[seller]);
+    res.json({job:r.rows[0]||null});}catch(e){respostaErro(res,503,e.message);}
 });
 
 app.get('/api/scale/jobs/:id',async(req,res)=>{
@@ -17673,6 +17293,7 @@ async function iniciarCoreEscala(){
         }
 
         if(ML_WORKER_ENABLED){
+            await dbQuery("UPDATE ml_jobs SET status='queued',locked_at=NULL,available_at=NOW(),cursor=NULL WHERE type='full_sync' AND status='running'");
             coreEscalaIniciadoV80=true;
             syncWorkerDedicadoV76();
             for(let i=1;i<=ML_WORKER_CONCURRENCY;i++)workerLoop(i);
