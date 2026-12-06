@@ -7008,11 +7008,12 @@ app.get('/api/v4/items/:id/competition',async(req,res)=>{
 ========================================================= */
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const ML_WORKER_ENABLED = String(process.env.ML_WORKER_ENABLED || 'true').toLowerCase() !== 'false';
-const ML_WORKER_CONCURRENCY = Math.max(1, Math.min(10, Number(process.env.ML_WORKER_CONCURRENCY || 3)));
+const ML_WORKER_CONCURRENCY = Math.max(1, Math.min(2, Number(process.env.ML_WORKER_CONCURRENCY || 1)));
 const db = DATABASE_URL ? new Pool({
     connectionString: DATABASE_URL,
     ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
-    max: Math.max(2, Number(process.env.DB_POOL_MAX || 10)),
+    max: Math.max(2, Math.min(5, Number(process.env.DB_POOL_MAX || 3))),
+    options: '-c work_mem=1MB -c maintenance_work_mem=16MB -c max_parallel_workers_per_gather=0',
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 12000,
     keepAlive:true,
@@ -7210,8 +7211,7 @@ async function inicializarBancoEscala() {
       ON ml_items(seller_id,status,ml_updated_at DESC NULLS LAST,item_id);
       CREATE INDEX IF NOT EXISTS idx_ml_items_seller_sku_sold_v103
       ON ml_items(seller_id,lower(sku),sold_quantity DESC,item_id);
-      CREATE INDEX IF NOT EXISTS idx_ml_items_seller_date_v103
-      ON ml_items(seller_id,((raw->>'date_created')),item_id);
+      -- V111: sem índice JSON adicional em instalações novas.
 
       ALTER TABLE ml_items ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(18,2) NOT NULL DEFAULT 0;
       ALTER TABLE ml_items ADD COLUMN IF NOT EXISTS free_shipping BOOLEAN NOT NULL DEFAULT FALSE;
@@ -7377,7 +7377,7 @@ async function upsertItensDb(sellerId, itens) {
       - frete/comissão boa já existente continuam preservados.
       Isso acelera 5.000 itens sem saturar o PostgreSQL do Render.
     */
-    const TAMANHO=Math.max(250,Math.min(1000,Number(process.env.ML_DB_UPSERT_BATCH||1000)));
+    const TAMANHO=Math.max(25,Math.min(100,Number(process.env.ML_DB_UPSERT_BATCH||100)));
     const CONC=1;
 
     const lotes=[];
@@ -7796,7 +7796,8 @@ async function syncWorkerDedicadoV76(){
                     await processarSyncCompleto(job);
                 }catch(e){
                     const dbTemp=erroPostgresTemporarioV80(e);
-                    const retry=dbTemp || Number(job.attempts||0)<20;
+                    const diskFull=String(e?.code||'')==='53100'||/no space left on device/i.test(String(e?.message||e));
+                    const retry=!diskFull && (dbTemp || Number(job.attempts||0)<20);
                     try{
                         await dbQuery(`
                           UPDATE ml_jobs SET
@@ -7808,7 +7809,7 @@ async function syncWorkerDedicadoV76(){
                             finished_at=CASE WHEN $2='failed' THEN NOW() ELSE NULL END
                           WHERE id=$1
                         `,[job.id,retry?'queued':'failed',
-                           dbTemp?'PostgreSQL reiniciando. Retomada automática ativa.':String(e.message||e).slice(0,500)]);
+                           diskFull?'Banco sem espaço. Libere armazenamento antes de retomar.':dbTemp?'PostgreSQL reiniciando. Retomada automática ativa.':String(e.message||e).slice(0,500)]);
                     }catch(e2){
                         if(!erroPostgresTemporarioV80(e2))console.error('[SYNC WORKER V80 REQUEUE]',e2.message);
                     }
@@ -7859,9 +7860,10 @@ async function buscarPaginaScanV84({sellerId,token,scrollId}){
             const d=await jsonSeguro(r);
 
             if(r.ok){
+                if(!Array.isArray(d?.results)||!Number.isFinite(Number(d?.paging?.total))||d?.paging?.total==null)throw new Error('Resposta de scan incompleta');
                 return {
                     ok:true,
-                    results:Array.isArray(d?.results)?d.results.map(String).filter(Boolean):[],
+                    results:d.results.map(String).filter(Boolean),
                     scroll_id:d?.scroll_id||null,
                     total:Number(d?.paging?.total||0)
                 };
@@ -7912,13 +7914,19 @@ async function processarSyncCompleto(job) {
         const known=new Set((await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])',[seller,lista])).rows.map(x=>x.item_id));
         const novos=lista.filter(id=>!known.has(id));
         if(novos.length){
-            const {mapa}=await buscarItensBulkFreteRapido(token,novos,4,true);
+            const {mapa}=await buscarItensBulkFreteRapido(token,novos,2,true);
             const raws=novos.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
             if(raws.length)await upsertItensDb(seller,raws);
         }
-        await dbQuery('INSERT INTO ml_sync_seen(job_id,seller_id,item_id) SELECT $1,$2,x FROM unnest($3::text[]) x ON CONFLICT DO NOTHING',[job.id,seller,lista]);
-        const stats=(await dbQuery(`SELECT count(*)::int n,count(*) FILTER (WHERE m.item_id IS NULL)::int pending FROM ml_sync_seen v LEFT JOIN ml_items m ON m.seller_id=v.seller_id AND m.item_id=v.item_id WHERE v.job_id=$1`,[job.id])).rows[0];
-        processed=stats.n;pending=stats.pending;
+        // Contagem incremental: somente os IDs novos deste lote, sem JOIN global.
+        const gravados=await dbQuery(`WITH inserted AS (
+          INSERT INTO ml_sync_seen(job_id,seller_id,item_id)
+          SELECT $1,$2,x FROM unnest($3::text[]) x ON CONFLICT DO NOTHING RETURNING item_id
+        ) SELECT count(*)::int n,count(*) FILTER (WHERE m.item_id IS NULL)::int pending
+          FROM inserted v LEFT JOIN ml_items m ON m.seller_id=$2 AND m.item_id=v.item_id`,[job.id,seller,lista]);
+        processed+=gravados.rows[0].n;
+        pending+=gravados.rows[0].pending;
+        if(pending)throw new Error('Detalhes pendentes; anúncios gravados preservados. Nova tentativa automática.');
         await dbQuery(`UPDATE ml_jobs SET progress_current=$2,processed=$2,progress_total=$3,errors=$4,cursor=NULL,message=$5,updated_at=NOW() WHERE id=$1`,[job.id,processed-pending,total,pending,`Lote de 500 · ${processed} IDs lidos · ${pending} pendentes`]);
     }
     if(processed!==total||pending)throw new Error(`Leitura incompleta: ${processed}/${total}, ${pending} pendentes. Dados preservados.`);
@@ -7936,6 +7944,7 @@ async function processarSyncCompleto(job) {
         await dbQuery('UPDATE ml_jobs SET updated_at=NOW(),message=$2 WHERE id=$1',[job.id,'Confirmando exclusões locais']);
     }
     await dbQuery(`UPDATE ml_jobs SET status='completed',progress_current=$2,processed=$2,progress_total=$2,errors=0,cursor=NULL,locked_at=NULL,message=$3,finished_at=NOW(),updated_at=NOW() WHERE id=$1`,[job.id,total,`Concluído · ${total} anúncios · ${removed} exclusões confirmadas`]);
+    await dbQuery('DELETE FROM ml_sync_seen WHERE job_id=$1',[job.id]).catch(e=>console.warn('[V111 limpeza]',e.message));
 }
 
 async function obterTokenPersistenteParaSeller(sellerId) {
@@ -13527,7 +13536,7 @@ app.get('/api/scale/anuncios',async(req,res)=>{
                 : "COALESCE(NULLIF(raw->>'date_created','')::timestamptz,ml_updated_at) DESC NULLS LAST,item_id";
 
         params.push(limit,offset);
-        const rows=await dbQuery(`SELECT item_id id,title,sku,price::float8 price,available_quantity,sold_quantity,status,listing_type_id,category_id,thumbnail,permalink,raw,ml_updated_at last_updated,
+        const rows=await dbQuery(`WITH pagina AS MATERIALIZED (SELECT item_id FROM ml_items WHERE ${where} ORDER BY ${orderSql} LIMIT $${params.length-1} OFFSET $${params.length}) SELECT item_id id,title,sku,price::float8 price,available_quantity,sold_quantity,status,listing_type_id,category_id,thumbnail,permalink,raw,ml_updated_at last_updated,
         COALESCE(NULLIF(raw->>'date_created','')::timestamptz,ml_updated_at) date_created,
         sale_fee::float8 sale_fee,commission_percentage::float8 commission_percentage,shipping_cost::float8 shipping_cost,free_shipping,net_received::float8 net_received,synced_at last_synced,
         CASE WHEN status='active' AND NOT (COALESCE(raw->'tags','[]'::jsonb) ? 'dynamic_standard_price') THEN true ELSE false END price_update_allowed,
@@ -13540,7 +13549,7 @@ app.get('/api/scale/anuncios',async(req,res)=>{
           WHEN (COALESCE(raw->'tags','[]'::jsonb) ? 'dynamic_standard_price') THEN 'O an\u00fancio possui Automatiza\u00e7\u00e3o de Pre\u00e7os configurada no Mercado Livre e a edi\u00e7\u00e3o manual pela API est\u00e1 bloqueada.'
           ELSE NULL
         END price_update_block_reason
-        FROM ml_items WHERE ${where} ORDER BY ${orderSql} LIMIT $${params.length-1} OFFSET $${params.length}`,params);
+        FROM ml_items WHERE seller_id=$1 AND item_id IN (SELECT item_id FROM pagina) ORDER BY ${orderSql}`,params);
         const total=count.rows[0]?.total||0;
         const totalConta=stats.rows[0]?.total||0, ativos=stats.rows[0]?.ativos||0;
         const itensSaida=rows.rows.map(x=>{const y={...x,title:limparTituloRealV76(x.title,x.raw)};delete y.raw;return y});
@@ -17275,7 +17284,7 @@ async function iniciarCoreEscala(){
         // Não abandona a inicialização se o PostgreSQL do Render estiver reiniciando.
         await aguardarPostgresProntoV80();
         await inicializarBancoEscala();
-        await inicializarBuscaRapidaV103();
+        if(process.env.ML_ENABLE_TRIGRAM === 'true') await inicializarBuscaRapidaV103();
 
         try{
             await inicializarAgentesV62();
