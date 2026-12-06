@@ -5682,6 +5682,7 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
         syncLocksV104.add(seller);locked=true;
         const run=String(req.body?.run||'');
         if(!/^[a-f0-9-]{36}$/i.test(run))return respostaErro(res,400,'Identificador inválido.');
+        await dbQuery('SELECT 1',[],{tentativas:2});
         await dbQuery(`CREATE TABLE IF NOT EXISTS ml_sync_incremental_v104(seller_id bigint NOT NULL,run text NOT NULL,item_id text NOT NULL,created_at timestamptz DEFAULT NOW(),PRIMARY KEY(seller_id,run,item_id))`);
         let scroll=String(req.body?.scroll_id||'')||null;
         const ids=new Set();let total=null,done=false;
@@ -5730,8 +5731,25 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
             await dbQuery(`DELETE FROM ml_sync_incremental_v104 WHERE seller_id=$1 AND (run=$2 OR created_at<NOW()-INTERVAL '1 day')`,[seller,run]);
         }
         res.json({sucesso:true,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed,pending});
-    }catch(e){respostaErro(res,503,String(e.message||e));}
+    }catch(e){
+        if(erroPostgresTemporarioV80(e)){
+            console.warn('[V108 SYNC] PostgreSQL indisponível:',e.code||e.message);
+            res.set('Retry-After','15');
+            return res.status(503).json({sucesso:false,erro:'PostgreSQL temporariamente indisponível.',retryable:true,restart_scan:true});
+        }
+        respostaErro(res,503,String(e.message||e));
+    }
     finally{if(locked)syncLocksV104.delete(seller);}
+});
+app.post('/api/v104/anuncios/pronto',async(req,res)=>{
+    try{
+        if(!obterToken(req))return respostaErro(res,401,'Token não fornecido.');
+        await dbQuery('SELECT 1',[],{tentativas:1});
+        res.json({sucesso:true});
+    }catch(e){
+        if(erroPostgresTemporarioV80(e))return res.status(503).json({sucesso:false,retryable:true,erro:'Banco indisponível.'});
+        respostaErro(res,500,'Não foi possível verificar o banco.');
+    }
 });
 // Local cache reconciliation: only IDs absent from PostgreSQL AND confirmed deleted at ML.
 app.post('/api/v104/anuncios/verificar',async(req,res)=>{
@@ -7078,7 +7096,9 @@ function erroPostgresTemporarioV80(e){
       || msg.includes('getaddrinfo enotfound')
       || msg.includes('getaddrinfo eai_again')
       || msg.includes('name or service not known')
-      || msg.includes('temporary failure in name resolution');
+      || msg.includes('temporary failure in name resolution')
+      || msg.includes('timeout exceeded when trying to connect')
+      || msg.includes('connection timeout');
 }
 
 function esperarDbV80(ms){return new Promise(r=>setTimeout(r,ms))}
