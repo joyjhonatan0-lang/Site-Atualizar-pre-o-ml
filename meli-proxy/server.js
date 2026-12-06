@@ -13814,8 +13814,37 @@ function erroExclusaoPtV41(status,d){
     if(/not.?modifiable|cannot update|not allowed/i.test(raw))return 'O Mercado Livre bloqueou a altera\u00e7\u00e3o deste an\u00fancio no estado atual.';
     return raw?`Mercado Livre: ${raw}`:`O Mercado Livre recusou a exclus\u00e3o (HTTP ${status}).`;
 }
+// V114: fila única de requisições de exclusão, respeitando Retry-After.
+let filaExclusaoV114=Promise.resolve();
+let proximaExclusaoV114=0;
+let intervaloExclusaoV114=350;
+const esperaExclusaoV114=ms=>new Promise(r=>setTimeout(r,ms));
+function mlFetchExclusaoV114(url,token,options={}){
+ const tarefa=filaExclusaoV114.then(async()=>{
+  for(let tentativa=0;tentativa<4;tentativa++){
+   await esperaExclusaoV114(Math.max(0,proximaExclusaoV114-Date.now()));
+   let r;
+   try{r=await mlFetch(url,token,options);}catch(e){
+    proximaExclusaoV114=Date.now()+2000;
+    if(tentativa===3)throw e;
+    continue;
+   }
+   proximaExclusaoV114=Date.now()+intervaloExclusaoV114;
+   if(r.status!==429 && r.status<500)return r;
+   const h=r.headers.get('retry-after');
+   const segundos=h!==null && /^\d+(\.\d+)?$/.test(h)?Number(h)*1000:Date.parse(h)-Date.now();
+   const pausa=Math.max(1000*2**tentativa,Number.isFinite(segundos)?segundos:0)+Math.random()*500;
+   if(r.status===429)intervaloExclusaoV114=Math.min(3000,intervaloExclusaoV114*2);
+   proximaExclusaoV114=Date.now()+pausa;
+   if(tentativa===3 || pausa>8000)return r;
+   try{await r.body?.cancel();}catch(_){}
+  }
+ });
+ filaExclusaoV114=tarefa.catch(()=>{});
+ return tarefa;
+}
 async function putItemV41(itemId,token,body){
-    const r=await mlFetch(`${ML_API}/items/${encodeURIComponent(itemId)}`,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const r=await mlFetchExclusaoV114(`${ML_API}/items/${encodeURIComponent(itemId)}`,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await jsonSeguro(r);return {ok:r.ok,status:r.status,data:d};
 }
 async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0){
@@ -13823,7 +13852,7 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
     if(!id)return {id,sucesso:false,erro:'ID do anúncio inválido.'};
 
     try{
-        const r=await mlFetch(`${ML_API}/items/${encodeURIComponent(id)}`,token);
+        const r=await mlFetchExclusaoV114(`${ML_API}/items/${encodeURIComponent(id)}`,token);
         const item=await jsonSeguro(r);
 
         if(!r.ok){
@@ -13842,7 +13871,8 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
             };
         }
 
-        const soldQuantity=Math.max(0,Number(item?.sold_quantity||0));
+        if(item?.sold_quantity==null || !Number.isFinite(Number(item.sold_quantity))) return {id,sucesso:false,erro:'Quantidade de vendas indisponível; exclusão não autorizada.'};
+        const soldQuantity=Math.max(0,Number(item.sold_quantity));
         const limite=Math.max(0,Number(minSalesProtected||0));
 
         // V99 — proteção comercial:
@@ -13888,6 +13918,7 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
                 const close=await putItemV41(id,token,{status:'closed'});
 
                 if(!close.ok){
+                    if(close.status===429 || close.status>=500) return {id,sucesso:false,erro:erroExclusaoPtV41(close.status,close.data)};
                     const direto=await putItemV41(id,token,{deleted:true});
 
                     if(!direto.ok){
@@ -13957,7 +13988,7 @@ app.post('/api/v41/anuncios-restritos/excluir-lote',async(req,res)=>{
             (Array.isArray(req.body?.ids)?req.body.ids:[])
               .map(x=>String(x||'').trim())
               .filter(Boolean)
-        )].slice(0,200);
+        )].slice(0,5);
 
         if(!ids.length){
             return respostaErro(
@@ -13975,7 +14006,7 @@ app.post('/api/v41/anuncios-restritos/excluir-lote',async(req,res)=>{
         const resultados=(
             await mapLimitV21(
                 ids,
-                8,
+                1,
                 async id=>excluirItemRestritoV41(
                     id,
                     token,
