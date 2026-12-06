@@ -5446,7 +5446,7 @@ async function consultarComissaoItemV88(item,token){
                       null;
 
                     if(row){
-                        const saleFee=Number(row.sale_fee_amount);
+                        const saleFee=row.sale_fee_amount == null ? NaN : Number(row.sale_fee_amount);
                         let percentage=Number(row?.sale_fee_details?.percentage_fee);
 
                         // Só como fallback visual quando a API não manda percentage_fee.
@@ -7608,7 +7608,7 @@ async function consultarComissaoItemV28(item,token){
                   null;
 
                 if(row){
-                    const saleFee=Number(row.sale_fee_amount);
+                    const saleFee=row.sale_fee_amount == null ? NaN : Number(row.sale_fee_amount);
                     const percentage=Number(row?.sale_fee_details?.percentage_fee);
 
                     if(Number.isFinite(saleFee)&&saleFee>=0){
@@ -10917,7 +10917,7 @@ async function calcularFreteEscalaRobusto(item,token){
             const r=await mlFetchFreteComTimeout(url,token,12000);
             const d=await jsonSeguro(r);
             if(r.ok){
-                const custo=Number(d?.coverage?.all_country?.list_cost);
+                const custo=d?.coverage?.all_country?.list_cost == null ? NaN : Number(d.coverage.all_country.list_cost);
                 if(Number.isFinite(custo)&&custo>=0){
                     return {id:String(itemId),custo,gratis:Boolean(shipping.free_shipping)};
                 }
@@ -13563,7 +13563,7 @@ app.get('/api/scale/anuncios',async(req,res)=>{
         params.push(limit,offset);
         const rows=await dbQuery(`WITH pagina AS MATERIALIZED (SELECT item_id FROM ml_items WHERE ${where} ORDER BY ${orderSql} LIMIT $${params.length-1} OFFSET $${params.length}) SELECT item_id id,title,sku,price::float8 price,available_quantity,sold_quantity,status,listing_type_id,category_id,thumbnail,permalink,raw,ml_updated_at last_updated,
         COALESCE(NULLIF(raw->>'date_created','')::timestamptz,ml_updated_at) date_created,
-        sale_fee::float8 sale_fee,commission_percentage::float8 commission_percentage,shipping_cost::float8 shipping_cost,free_shipping,net_received::float8 net_received,synced_at last_synced,
+        sale_fee::float8 sale_fee,commission_percentage::float8 commission_percentage,shipping_cost::float8 shipping_cost,free_shipping,net_received::float8 net_received,commission_synced_at,freight_synced_at,freight_last_error,synced_at last_synced,
         CASE WHEN status='active' AND NOT (COALESCE(raw->'tags','[]'::jsonb) ? 'dynamic_standard_price') THEN true ELSE false END price_update_allowed,
         CASE
           WHEN status='under_review' THEN 'O an\u00fancio est\u00e1 em revis\u00e3o pelo Mercado Livre. O pre\u00e7o n\u00e3o pode ser alterado enquanto a revis\u00e3o n\u00e3o terminar.'
@@ -13703,7 +13703,7 @@ app.get('/api/scale/anuncios-restritos',async(req,res)=>{
 
         const queryParams=[...params,limit,offset];
         const rows=await dbQuery(`
-          SELECT m.item_id id,m.title,m.sku,m.price::float8 price,m.available_quantity,m.sold_quantity,m.raw item_raw,
+          SELECT m.item_id id,m.title,m.sku,m.price::float8 price,m.available_quantity,m.sold_quantity,
                  m.status status_api,
                  (${exprStatus}) status_real,
                  m.listing_type_id,m.category_id,m.thumbnail,m.permalink,
@@ -17376,6 +17376,41 @@ app.get('/api/v57/criar/guia-tamanho/:gridId', async (req,res)=>{
     }catch(e){
         respostaErro(res,500,'Erro ao consultar o guia de tamanho: '+e.message);
     }
+});
+
+
+app.post('/api/v113/custos',async(req,res)=>{
+ const token=obterToken(req); if(!token)return respostaErro(res,401,'Token não fornecido.');
+ try{
+ const me=await usuarioML(token), seller=me.id;
+ const tipo=req.body?.tipo; if(!['precos','fretes'].includes(tipo))return respostaErro(res,400,'Tipo inválido');
+ const after=String(req.body?.after||'');
+ const count=await dbQuery('SELECT count(*)::int total FROM ml_items WHERE seller_id=$1',[seller]);
+ const q=await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id>$2 ORDER BY item_id LIMIT 20',[seller,after]);
+ const ids=q.rows.map(x=>String(x.item_id));
+ if(!ids.length)return res.json({sucesso:true,total:count.rows[0].total,done:true,processed:0,failed:0,after});
+ const bulk=await buscarItensBulkFreteRapido(token,ids,2,true);
+ let failed=0; const fees=new Map(); const fretes=[]; const erros=[];
+ await mapLimitV21(ids,2,async id=>{
+ try{
+ const item=bulk.mapa[id]; if(!item||String(item.seller_id)!==String(seller))throw new Error('Detalhes indisponíveis');
+ if(tipo==='precos'){
+ const key=chaveComissaoDiretaV87(item);
+ if(!fees.has(key))fees.set(key,consultarComissaoItemV28(item,token));
+ const fee=await fees.get(key);
+ await dbQuery(`UPDATE ml_items SET price=$3,sale_fee=$4,commission_percentage=$5,commission_synced_at=NOW(),net_received=$3-$4-shipping_cost,freight_synced_at=CASE WHEN price IS DISTINCT FROM $3 THEN NULL ELSE freight_synced_at END WHERE seller_id=$1 AND item_id=$2`,[seller,id,item.price,fee.sale_fee_amount,fee.percentage_fee]);
+ }else{
+ if(item.shipping?.free_shipping===false && item.shipping?.mode==='me2'){
+ // Consultar a API também para envios sem frete grátis; não presumir custo zero.
+ }
+ const fr=await calcularFreteEscalaRobusto(item,token);
+ fretes.push(fr);
+ }
+ }catch(e){failed++; erros.push({id,erro:String(e.message)});}
+ });
+ if(tipo==='fretes'){if(fretes.length)await atualizarFretesDbLote(seller,fretes);if(erros.length)await marcarErrosFreteDbLote(seller,erros);}
+ return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<20,erros});
+ }catch(e){return respostaErro(res,503,e.message);}
 });
 
 app.listen(
