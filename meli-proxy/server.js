@@ -5700,17 +5700,18 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
         const known=new Set(existing.rows.map(x=>x.item_id));
         const novos=lista.filter(id=>!known.has(id));
         if(novos.length){
-            const {mapa}=await buscarItensBulkFreteRapido(token,novos,8);
+            const {mapa}=await buscarItensBulkFreteRapido(token,novos,8,true);
             const raws=novos.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
             if(raws.length)await upsertItensDb(seller,raws);
-            if(raws.length!==novos.length)throw new Error('Detalhes incompletos; reinicie a leitura sem perder os anúncios salvos.');
+            if(raws.length!==novos.length)console.warn('[V106] Detalhes pendentes:',novos.length-raws.length);
         }
         await dbQuery(`INSERT INTO ml_sync_incremental_v104(seller_id,run,item_id) SELECT $1,$2,x FROM unnest($3::text[]) x ON CONFLICT DO NOTHING`,[seller,run,lista]);
         const count=Number((await dbQuery(`SELECT count(*)::int n FROM ml_sync_incremental_v104 WHERE seller_id=$1 AND run=$2`,[seller,run])).rows[0].n);
         // Return compact rows, not full raw JSON; browser only inserts missing records.
         const rows=await dbQuery(`SELECT item_id id,title,sku,price::float8 price,available_quantity,sold_quantity,status,listing_type_id,category_id,thumbnail,permalink,ml_updated_at last_updated,sale_fee::float8 sale_fee,commission_percentage::float8 commission_percentage,shipping_cost::float8 shipping_cost,free_shipping,net_received::float8 net_received FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])`,[seller,lista]);
         let removed=0;
-        if(done){
+        let pending=Number((await dbQuery(`SELECT count(*)::int n FROM ml_sync_incremental_v104 v WHERE v.seller_id=$1 AND v.run=$2 AND NOT EXISTS(SELECT 1 FROM ml_items m WHERE m.seller_id=v.seller_id AND m.item_id=v.item_id)`,[seller,run])).rows[0].n);
+        if(done && pending===0){
             if(count!==total || total===null)throw new Error('Contagem divergente: nenhuma exclusão executada.');
             // Verify absent records individually before deleting; only explicit deleted status or 404/410.
             let after='';
@@ -5728,7 +5729,7 @@ app.post('/api/v104/anuncios/lote',async(req,res)=>{
             }
             await dbQuery(`DELETE FROM ml_sync_incremental_v104 WHERE seller_id=$1 AND (run=$2 OR created_at<NOW()-INTERVAL '1 day')`,[seller,run]);
         }
-        res.json({sucesso:true,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed});
+        res.json({sucesso:true,seller_id:seller,total,processed:count,scroll_id:scroll,terminou:done,itens:rows.rows,novos:novos.length,removed,pending});
     }catch(e){respostaErro(res,503,String(e.message||e));}
     finally{if(locked)syncLocksV104.delete(seller);}
 });
@@ -11030,7 +11031,7 @@ function deveRepetirFrete(status){
     return status===408||status===429||status===500||status===502||status===503||status===504;
 }
 
-async function buscarItensBulkFreteRapido(token,ids,limiteConcorrencia=null){
+async function buscarItensBulkFreteRapido(token,ids,limiteConcorrencia=null,incremental=false){
     const unicos=[...new Set((ids||[]).map(String).filter(Boolean))];
     const blocos=[];
     for(let i=0;i<unicos.length;i+=20)blocos.push(unicos.slice(i,i+20));
@@ -11053,7 +11054,7 @@ async function buscarItensBulkFreteRapido(token,ids,limiteConcorrencia=null){
             for(let tentativa=1;tentativa<=4;tentativa++){
                 try{
                     const r=await mlFetchFreteComTimeout(
-                        `${ML_API}/items/bulk?ids=${bloco.join(',')}`,
+                        `${ML_API}/${incremental?"items":"items/bulk"}?ids=${(incremental?bloco.filter(id=>!mapa[id]):bloco).join(',')}`,
                         token,
                         15000
                     );
