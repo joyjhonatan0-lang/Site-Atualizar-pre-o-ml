@@ -9175,6 +9175,7 @@ async function carregarContasMLV95(){
 }
 
 async function limparCacheContaV95(){
+    try{anunciosRestritosV40=[];anunciosRestritosCarregadoV40=false;restritosSelecionadosV41.clear();}catch(e){}
     try{
         const preservar=new Set([ML_HUB_REMEMBER_EMAIL_V94]);
         const remover=[];
@@ -9323,6 +9324,7 @@ async function consultarStatusOAuthML(){
         const d=await r.json().catch(()=>({}));
         if(r.ok&&d.connected){
             localStorage.setItem('ml_oauth_connected','1');
+            localStorage.setItem('mlhub_restritos_scope_v115',JSON.stringify([RENDER_URL,d.workspace_id||'',d.connection_id||'',d.seller_id||d.user_id||'']));
             localStorage.removeItem('ml_access_token');
             return d;
         }
@@ -14793,6 +14795,17 @@ async function acompanharCriacaoV37(jobId){
 
 
 let anunciosRestritosV40=[];
+let restritosLoadV115=null;
+function scopeRestritosV115(){return obterToken()?localStorage.getItem('mlhub_restritos_scope_v115'):null;}
+async function salvarRestritosV115(){
+ const scope=scopeRestritosV115(); if(!scope||!anunciosRestritosCarregadoV40)return;
+ try{await idbSalvarMetaV32({key:'restritos_v115:'+scope,itens:anunciosRestritosV40,updated:Date.now()});}catch(e){console.warn('Cache revisão',e);}
+}
+function contarRestritosV115(){
+ for(const [id,status] of [['pausados','paused'],['inativos','inactive'],['finalizados','closed'],['revisao','under_review']]){
+ const el=document.getElementById('restritos-'+id+'-v40');if(el)el.textContent=anunciosRestritosV40.filter(x=>x.status===status).length.toLocaleString('pt-BR');}
+}
+
 let anunciosRestritosCarregadoV40=false;
 let filtroRestritosV40='';
 const restritosSelecionadosV41=new Set();
@@ -14856,6 +14869,7 @@ function itemProtegidoVendasV99(item){
 }
 
 function atualizarProtecaoVendasRestritosV99(){
+    const scope=scopeRestritosV115();if(scope)localStorage.setItem("mlhub_restritos_protecao_v115:"+scope,String(minVendasProtegidasV99()));
     const limite=minVendasProtegidasV99();
     const info=document.getElementById('restritos-protecao-info-v99');
 
@@ -15006,6 +15020,23 @@ function selecionarVisiveisRestritosV41(marcar=true){
 }
 
 async function carregarAnunciosRestritosV40(forcar=false){
+ if(restritosLoadV115)return restritosLoadV115;
+ if(restritosExcluindoV41)return;
+ restritosLoadV115=carregarRestritosInternoV115(forcar);
+ try{return await restritosLoadV115;}finally{restritosLoadV115=null;}
+}
+async function carregarRestritosInternoV115(forcar=false){
+ const scope=scopeRestritosV115();
+ if(!forcar&&!anunciosRestritosCarregadoV40&&scope){
+  try{const cache=await idbMetaV32('restritos_v115:'+scope);
+   if(scope===scopeRestritosV115()&&Array.isArray(cache?.itens)){
+    anunciosRestritosV40=cache.itens;anunciosRestritosCarregadoV40=true;
+    const el=document.getElementById('restritos-min-vendas-v99');const v=localStorage.getItem('mlhub_restritos_protecao_v115:'+scope);if(el&&v!==null)el.value=v;
+    contarRestritosV115();renderAnunciosRestritosV40();return;
+   }
+  }catch(e){console.warn('Leitura cache revisão',e);}
+ }
+
     if(anunciosRestritosCarregadoV40&&!forcar){
         renderAnunciosRestritosV40();
         return;
@@ -15029,8 +15060,10 @@ async function carregarAnunciosRestritosV40(forcar=false){
             offset+=d.itens.length;
             if(st)st.textContent=`Carregando ${offset}/${total} anúncios restritos...`;
         }while(offset<total);
+        if(scope!==scopeRestritosV115())return;
         anunciosRestritosV40=[...mapa.values()];
         anunciosRestritosCarregadoV40=true;
+        await salvarRestritosV115();
 
         // Itens que deixaram de existir na lista não permanecem selecionados.
         const idsAtuais=new Set(anunciosRestritosV40.map(x=>String(x.id)));
@@ -15247,6 +15280,7 @@ async function carregarMotivosReaisRestritosV41(limite=40){
                 if(item){item.moderation_checked=true;item.moderation_reason=m.reason||item.motivo_pt;item.moderation_remedy=m.remedy||'';item.moderation_name=m.name||'';}
             }
             done+=bloco.length;
+            await salvarRestritosV115();
             renderAnunciosRestritosV40();
         }
         if(status)status.textContent=`Motivos reais consultados em portugu\u00eas para ${done.toLocaleString('pt-BR')} an\u00fancio(s).`;
@@ -15354,19 +15388,21 @@ async function excluirIdsRestritosV72(ids,{confirmar=true}={}){
     );
 
     try{
-        // Lotes de 200 no Hub; o backend usa concorrência controlada.
-        for(let p=0;p<ids.length;p+=200){
-            const bloco=ids.slice(p,p+200);
+        // Lotes de 5 no Hub; o backend usa concorrência controlada.
+        for(let p=0;p<ids.length;p+=5){
+            const bloco=ids.slice(p,p+5);
 
             atualizarProgressoExclusaoV41(
               processados,
               ids.length,
               sucesso,
               falhas,
-              `Excluindo lote ${Math.floor(p/200)+1}...`
+              `Excluindo lote ${Math.floor(p/5)+1}...`
             );
 
-            const r=await fetch(
+            let r,d;
+            for(let tentativa=0;tentativa<4;tentativa++){
+            r=await fetch(
               `${RENDER_URL}/api/v41/anuncios-restritos/excluir-lote`,
               {
                 method:'POST',
@@ -15381,13 +15417,19 @@ async function excluirIdsRestritosV72(ids,{confirmar=true}={}){
               }
             );
 
-            const d=await r.json().catch(()=>({}));
+            d=await r.json().catch(()=>({}));
+            if(r.ok || ![429,502,503,504].includes(r.status))break;
+            await new Promise(resolve=>setTimeout(resolve,5000*2**tentativa));
+            }
 
             if(!r.ok){
                 throw new Error(d.erro||`HTTP ${r.status}`);
             }
 
-            for(const x of (d.resultados||[])){
+            if(!Array.isArray(d.resultados)||d.resultados.length!==bloco.length)throw new Error("Resposta incompleta; atualize a lista antes de retomar.");
+            let limiteApi=false;
+            for(const x of d.resultados){
+                if(!x.sucesso && /429|too_many_requests|too many requests/i.test(x.erro||""))limiteApi=true;
                 processados++;
 
                 if(x.sucesso){
@@ -15438,8 +15480,10 @@ async function excluirIdsRestritosV72(ids,{confirmar=true}={}){
                 :'')
             );
 
+            await salvarRestritosV115();
+            contarRestritosV115();
             renderAnunciosRestritosV40();
-            await new Promise(resolve=>setTimeout(resolve,30));
+            await new Promise(resolve=>setTimeout(resolve,limiteApi?15000:500));
         }
 
         atualizarProgressoExclusaoV41(
@@ -15463,9 +15507,9 @@ async function excluirIdsRestritosV72(ids,{confirmar=true}={}){
 
         // Recalcula a lista a partir do MESMO cache da Gestão,
         // sem depender do PostgreSQL antigo.
-        anunciosRestritosCarregadoV40=false;
+        await salvarRestritosV115();
+        contarRestritosV115();
         masterCarregadoV32=false;
-        await carregarAnunciosRestritosV40(false);
 
         if(typeof v88CarregarGestaoLocal==='function'){
             await v88CarregarGestaoLocal(
