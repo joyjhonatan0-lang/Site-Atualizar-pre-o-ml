@@ -2661,7 +2661,7 @@ button:disabled{opacity:.45!important}
             <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
                 <div id="sync-card-anuncios-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V104</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V105</div>
                         <div id="sync-status-anuncios-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -19223,12 +19223,14 @@ async function limparCacheExcluidosV104(seller){
   }
 }
 sincronizarAnunciosDiretoV88=async function({retomarAutomatico=false}={}){
-  if(syncV88Executando)return;
+  if(syncV88Executando){if(!retomarAutomatico)toastV103('A importação de anúncios já está em andamento.');return;}
   if(!obterToken()){solicitarToken();return;}
   syncV88Executando=true;syncV88Abortar=false;
-  let run=crypto.randomUUID(),scroll=null,seller='',processed=0,total=0,restarts=0;
+  let run,scroll=null,seller='',processed=0,total=0,restarts=0;
   try{
-    while(!syncV88Abortar&&!window.automationShouldYieldV101?.()){
+    atualizarProgressoV26('anuncios',{status:'running',atual:0,total:0,mensagem:'Conectando ao servidor · lote de 500'});
+    run=crypto.randomUUID();
+    while(!syncV88Abortar){
       atualizarProgressoV26('anuncios',{status:'running',atual:processed,total,mensagem:'Sincronização incremental · lote de até 500'});
       const d=await requisicaoSyncV104('lote',{run,scroll_id:scroll});
       if(d.cursor_expirado){if(++restarts>3)throw new Error('Cursor instável. Tente novamente.');run=crypto.randomUUID();scroll=null;continue;}
@@ -19247,6 +19249,7 @@ sincronizarAnunciosDiretoV88=async function({retomarAutomatico=false}={}){
       }
       if(processed<=500||processed%5000===0)await v88CarregarGestaoLocal(1,{silencioso:true});
     }
+    atualizarProgressoV26('anuncios',{status:'queued',atual:processed,total,mensagem:'Importação interrompida · dados preservados'});
   }catch(e){atualizarProgressoV26('anuncios',{status:'queued',atual:processed,total,mensagem:'Interrompido · dados salvos preservados · '+e.message});if(!retomarAutomatico)alert(e.message);}
   finally{syncV88Executando=false;}
 };
