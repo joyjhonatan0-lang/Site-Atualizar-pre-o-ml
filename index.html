@@ -2661,7 +2661,7 @@ button:disabled{opacity:.45!important}
             <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
                 <div id="sync-card-anuncios-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V110</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V111</div>
                         <div id="sync-status-anuncios-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -19232,6 +19232,7 @@ async function limparCacheExcluidosV104(seller){
   }
 }
 let syncPollV110=false;
+let syncRefreshV111=0, syncRefreshKeyV111='';
 async function statusSyncV110(){
   if(syncPollV110||!obterToken())return;
   syncPollV110=true;
@@ -19240,7 +19241,11 @@ async function statusSyncV110(){
     if(!r.ok)return;
     const {job}=await r.json();if(!job)return;
     atualizarProgressoV26('anuncios',{status:job.status,atual:Number(job.progress_current||0),total:Number(job.progress_total||0),mensagem:job.message||'Sincronização no servidor'});
-    if(job.status==='running'||job.status==='completed')await v88CarregarGestaoLocal(gestaoPagina||1,{silencioso:true});
+    const key=[job.id,job.status,job.progress_current].join(':');
+    if(key!==syncRefreshKeyV111 && (job.status==='completed'||(job.status==='running'&&Date.now()-syncRefreshV111>60000))){
+      syncRefreshKeyV111=key;syncRefreshV111=Date.now();
+      await v88CarregarGestaoLocal(gestaoPagina||1,{silencioso:true});
+    }
   }catch(e){console.warn('[V110 status]',e);}finally{syncPollV110=false;}
 }
 sincronizarAnunciosDiretoV88=async function(){
@@ -19255,7 +19260,7 @@ sincronizarAnunciosDiretoV88=async function(){
 };
 window.sincronizarAnunciosDiretoV88=sincronizarAnunciosDiretoV88;
 window.puxarNovosAnuncios=()=>sincronizarAnunciosDiretoV88();
-setInterval(statusSyncV110,20000);
+setInterval(statusSyncV110,30000);
 
 /* ---------- Preços: cursor de 1.000 sem array global ---------- */
 async function aplicarPrecosV103(resultados){
