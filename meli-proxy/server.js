@@ -7926,10 +7926,27 @@ async function processarSyncCompleto(job) {
           FROM inserted v LEFT JOIN ml_items m ON m.seller_id=$2 AND m.item_id=v.item_id`,[job.id,seller,lista]);
         processed+=gravados.rows[0].n;
         pending+=gravados.rows[0].pending;
-        if(pending)throw new Error('Detalhes pendentes; anúncios gravados preservados. Nova tentativa automática.');
+        // V112: pendências não interrompem a descoberta dos demais anúncios.
         await dbQuery(`UPDATE ml_jobs SET progress_current=$2,processed=$2,progress_total=$3,errors=$4,cursor=NULL,message=$5,updated_at=NOW() WHERE id=$1`,[job.id,processed-pending,total,pending,`Lote de 500 · ${processed} IDs lidos · ${pending} pendentes`]);
     }
-    if(processed!==total||pending)throw new Error(`Leitura incompleta: ${processed}/${total}, ${pending} pendentes. Dados preservados.`);
+    if(processed!==total)throw new Error(`Leitura incompleta: ${processed}/${total}. Dados preservados.`);
+    // V112: segunda passagem apenas pelos IDs sem detalhes, sem bloquear o scan.
+    let retryAfterId='';
+    while(true){
+        const missing=(await dbQuery(`SELECT v.item_id FROM ml_sync_seen v
+          WHERE v.job_id=$1 AND v.item_id>$3 AND NOT EXISTS
+          (SELECT 1 FROM ml_items m WHERE m.seller_id=$2 AND m.item_id=v.item_id)
+          ORDER BY v.item_id LIMIT 500`,[job.id,seller,retryAfterId])).rows.map(x=>x.item_id);
+        if(!missing.length)break;
+        retryAfterId=missing[missing.length-1];
+        const {mapa}=await buscarItensBulkFreteRapido(token,missing,2,true);
+        const raws=missing.map(id=>mapa[id]).filter(x=>x&&String(x.seller_id)===seller);
+        if(raws.length)await upsertItensDb(seller,raws);
+        const saved=Number((await dbQuery('SELECT count(*)::int n FROM ml_items WHERE seller_id=$1 AND item_id=ANY($2::text[])',[seller,missing])).rows[0].n);
+        pending=Math.max(0,pending-saved);
+        await dbQuery(`UPDATE ml_jobs SET progress_current=$2,processed=$2,errors=$3,message=$4,updated_at=NOW() WHERE id=$1`,[job.id,processed-pending,pending,`Recuperando detalhes: ${pending} pendentes`]);
+    }
+    if(pending)throw new Error(`Ainda faltam ${pending} detalhes; anúncios gravados preservados.`);
     let after='',removed=0;
     while(true){
         const rows=(await dbQuery(`SELECT item_id FROM ml_items m WHERE seller_id=$1 AND item_id>$3 AND NOT EXISTS(SELECT 1 FROM ml_sync_seen v WHERE v.job_id=$2 AND v.item_id=m.item_id) ORDER BY item_id LIMIT 10`,[seller,job.id,after])).rows;
@@ -10856,6 +10873,14 @@ async function buscarItensBulkFreteRapido(token,ids,limiteConcorrencia=null,incr
             }
 
             for(const id of bloco){
+                if(incremental&&!mapa[String(id)]){
+                    try{
+                        const r=await mlFetchFreteComTimeout(`${ML_API}/items/${encodeURIComponent(id)}`,token,12000);
+                        const body=await jsonSeguro(r);
+                        if(r.ok&&String(body?.id)===String(id))mapa[String(id)]=body;
+                        else ultimoErro=`Detalhe individual HTTP ${r.status}`;
+                    }catch(e){ultimoErro=String(e.message||e);}
+                }
                 if(!mapa[String(id)])falhas.set(String(id),ultimoErro);
             }
         }
