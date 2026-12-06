@@ -2661,7 +2661,7 @@ button:disabled{opacity:.45!important}
             <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
                 <div id="sync-card-anuncios-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V112</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-yellow-400">An&#250;ncios &#183; lotes de 500 &#183; V113</div>
                         <div id="sync-status-anuncios-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -2672,7 +2672,7 @@ button:disabled{opacity:.45!important}
 
                 <div id="sync-card-precos-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os &#183; 1.000 simult&#226;neos &#183; V93</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os &#183; lotes de 20 &#183; V93</div>
                         <div id="sync-status-precos-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -2683,7 +2683,7 @@ button:disabled{opacity:.45!important}
 
                 <div id="sync-card-fretes-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-emerald-400">Fretes &#183; 1.000 simult&#226;neos &#183; V93</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-emerald-400">Fretes &#183; lotes de 20 &#183; V93</div>
                         <div id="sync-status-fretes-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -6333,7 +6333,7 @@ function montarTabelaGestao(
                 <td class="p-4 text-slate-400">
                     Comiss\u00e3o:
                     <span class="text-slate-300">
-                        ${moeda(item.sale_fee)}
+                        ${item.commission_synced_at?moeda(item.sale_fee):"Pendente"}
                     </span>
                     ${Number(item.commission_percentage||0)>0
                       ? `<span class="text-[9px] text-blue-400 font-bold"> (${Number(item.commission_percentage).toFixed(2)}%)</span>`
@@ -6343,13 +6343,13 @@ function montarTabelaGestao(
 
                     Frete:
                     <span class="text-slate-300">
-                        ${moeda(item.shipping_cost)}
+                        ${item.freight_synced_at&&!item.freight_last_error?moeda(item.shipping_cost):"Pendente"}
                     </span>
                 </td>
 
                 <td class="p-4">
                     <span class="font-black text-emerald-400">
-                        ${moeda(item.net_received)}
+                        ${item.commission_synced_at&&item.freight_synced_at&&!item.freight_last_error?moeda(item.price-item.sale_fee-item.shipping_cost):"Pendente"}
                     </span>
                 </td>
 
@@ -9961,7 +9961,7 @@ function tituloSomenteV76(valor){
 function normalizarItemEscala(i){
   return {
     id:i.id||'', title:tituloSomenteV76(i.title), sku:i.sku||'Sem SKU',
-    price:Number(i.price||0), sale_fee:Number(i.sale_fee||0),
+    price:Number(i.price||0), sale_fee:Number(i.sale_fee||0), commission_synced_at:i.commission_synced_at||null, freight_synced_at:i.freight_synced_at||null, freight_last_error:i.freight_last_error||null,
     commission_percentage:Number(i.commission_percentage||0),
     shipping_cost:Number(i.shipping_cost||0), net_received:Number(i.net_received ?? i.price ?? 0),
     available_quantity:Number(i.available_quantity||0), sold_quantity:Number(i.sold_quantity||0),
@@ -15018,34 +15018,17 @@ async function carregarAnunciosRestritosV40(forcar=false){
             st.textContent='Carregando da mesma base persistente usada pela Gestão de anúncios...';
         }
 
-        // V99: NÃO depende mais da tabela ml_items do PostgreSQL para montar
-        // a lista. A Gestão possui dezenas de milhares de itens no IndexedDB
-        // persistente; agora esta tela usa exatamente a mesma fonte.
-        if(forcar)masterCarregadoV32=false;
-        await carregarMasterLocalV32();
-
         const mapa=new Map();
-
-        for(const raw of masterAnunciosV32){
-            const statusReal=statusRestritoLocalV99(raw);
-            if(!statusReal)continue;
-
-            const id=String(raw?.id||'');
-            if(!id)continue;
-
-            mapa.set(id,{
-                ...raw,
-                id,
-                status_api:String(raw.status||''),
-                status_real:statusReal,
-                status:statusReal,
-                sold_quantity:Number(raw.sold_quantity||0),
-                available_quantity:Number(raw.available_quantity||0),
-                motivo_pt:String(raw.price_update_block_reason||'') ||
-                  traduzirSubstatusRestritoV41(statusReal,'',[])
-            });
-        }
-
+        let offset=0,total=0;
+        do{
+            const r=await fetch(`${RENDER_URL}/api/scale/anuncios-restritos?limit=500&offset=${offset}&_=${Date.now()}`,{headers:{Authorization:obterToken()},cache:'no-store'});
+            const d=await r.json(); if(!r.ok||!d.sucesso)throw new Error(d.erro||'Falha ao consultar revisão');
+            total=Number(d.total||0);
+            for(const item of d.itens||[])mapa.set(String(item.id),item);
+            if(!(d.itens||[]).length)break;
+            offset+=d.itens.length;
+            if(st)st.textContent=`Carregando ${offset}/${total} anúncios restritos...`;
+        }while(offset<total);
         anunciosRestritosV40=[...mapa.values()];
         anunciosRestritosCarregadoV40=true;
 
@@ -15094,6 +15077,7 @@ async function carregarAnunciosRestritosV40(forcar=false){
     }
 }
 function filtrarAnunciosRestritosV40(status=''){
+    window.restritosPaginaV113=1;
     filtroRestritosV40=String(status||'');
     const sel=document.getElementById('restritos-filtro-select-v41');if(sel&&sel.value!==filtroRestritosV40)sel.value=filtroRestritosV40;
     if(!anunciosRestritosCarregadoV40)return carregarAnunciosRestritosV40(false);
@@ -15125,7 +15109,13 @@ function renderAnunciosRestritosV40(){
         return;
     }
 
-    tbody.innerHTML=lista.map(i=>{
+    const paginas=Math.max(1,Math.ceil(lista.length/100));
+    window.restritosPaginaV113=Math.min(paginas,Math.max(1,window.restritosPaginaV113||1));
+    const pagina=window.restritosPaginaV113;
+    let nav=document.getElementById('restritos-nav-v113');
+    if(!nav){nav=document.createElement('div');nav.id='restritos-nav-v113';nav.className='flex gap-4 p-3 items-center';tbody.closest('table').parentElement.after(nav);}
+    nav.innerHTML=`<button onclick="window.restritosPaginaV113--;renderAnunciosRestritosV40()" ${pagina===1?'disabled':''}>Anterior</button><span>${pagina}/${paginas}</span><button onclick="window.restritosPaginaV113++;renderAnunciosRestritosV40()" ${pagina===paginas?'disabled':''}>Próxima</button>`;
+    tbody.innerHTML=lista.slice((pagina-1)*100,pagina*100).map(i=>{
         const sub=normalizarSubstatusV40(i.sub_status)||'—';
         const dt=i.last_updated
           ?new Date(i.last_updated).toLocaleString('pt-BR')
@@ -19935,6 +19925,35 @@ document.addEventListener('DOMContentLoaded',()=>{
   carregarJobsRecentesV103();
   processosServerTimerV103=setInterval(carregarJobsRecentesV103,5000);
 });
+
+async function custosV113(tipo){
+ if(window.custosRodandoV113)throw new Error('Aguarde o processo de custos atual.');
+ window.custosRodandoV113=true;
+ const token=obterToken();
+ let processed=0,failed=0,total=0,after='';
+ try{
+ const seller=await sellerAtivoV90(); const key='custos_v113_'+seller+'_'+tipo;
+ const saved=JSON.parse(localStorage.getItem(key)||'null');
+ if(saved&&!saved.done){({processed,failed,total,after}=saved);}
+ while(true){
+ if(window.automationShouldYieldV101?.())throw new Error('Pausado');
+ let d;
+ for(let n=0;n<4;n++){
+ try{const r=await fetch(`${RENDER_URL}/api/v113/custos`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({tipo,after})});d=await r.json();if(!r.ok||!d.sucesso)throw new Error(d.erro||'Falha na consulta');break;}catch(e){d=null;if(n===3)throw e;await new Promise(r=>setTimeout(r,2000*(n+1)));}
+ }
+ processed+=d.processed;failed+=d.failed;total=d.total;after=d.after;
+ localStorage.setItem(key,JSON.stringify({processed,failed,total,after,done:d.done}));
+ atualizarProgressoV26(tipo,{status:d.done?(failed?'error':'completed'):'running',atual:processed,total,mensagem:`${processed}/${total} · ${failed} falhas`});
+ if(d.done){await v88CarregarGestaoLocal(gestaoPagina,{silencioso:true});if(failed)throw new Error(`${failed} consultas pendentes. Execute novamente para tentar recuperar.`);break;}
+ await new Promise(r=>setTimeout(r,150));
+ }
+ }catch(e){atualizarProgressoV26(tipo,{status:'queued',atual:processed,total,mensagem:e.message});throw e;}finally{window.custosRodandoV113=false;}
+}
+sincronizarPrecosDiretoV92=()=>custosV113('precos');
+sincronizarFretesDiretoV89=()=>custosV113('fretes');
+window.sincronizarPrecosApi=()=>custosV113('precos').catch(e=>console.warn(e));
+window.sincronizarFretesApi=()=>custosV113('fretes').catch(e=>console.warn(e));
+
 </script>
 
 </body>
