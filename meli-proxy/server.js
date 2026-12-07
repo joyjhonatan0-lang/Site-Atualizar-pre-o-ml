@@ -13847,7 +13847,7 @@ async function putItemV41(itemId,token,body){
     const r=await mlFetchExclusaoV114(`${ML_API}/items/${encodeURIComponent(itemId)}`,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await jsonSeguro(r);return {ok:r.ok,status:r.status,data:d};
 }
-async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0){
+async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0,scope=null){
     const id=String(itemId||'').trim();
     if(!id)return {id,sucesso:false,erro:'ID do anúncio inválido.'};
 
@@ -13871,6 +13871,10 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
             };
         }
 
+        if(scope){
+            const sku=String(item.seller_custom_field || (item.attributes||[]).find(a=>['SELLER_SKU','SKU'].includes(String(a.id).toUpperCase()))?.value_name || '').trim().toLowerCase();
+            if(sku!==scope.sku || (scope.status && item.status!==scope.status)) return {id,sucesso:false,erro:'SKU ou situação mudou no Mercado Livre; anúncio preservado.'};
+        }
         if(item?.sold_quantity==null || !Number.isFinite(Number(item.sold_quantity))) return {id,sucesso:false,erro:'Quantidade de vendas indisponível; exclusão não autorizada.'};
         const soldQuantity=Math.max(0,Number(item.sold_quantity));
         const limite=Math.max(0,Number(minSalesProtected||0));
@@ -13889,7 +13893,7 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
         }
 
         const status=String(item?.status||'').toLowerCase();
-        const allowed=new Set(['paused','inactive','closed','under_review']);
+        const allowed=new Set(['paused','inactive','closed','under_review',...(scope?['active']:[])]);
 
         if(!allowed.has(status)){
             return {
@@ -13960,7 +13964,7 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
                 `DELETE FROM ml_items WHERE seller_id=$1 AND item_id=$2`,
                 [sellerId,id]
             );
-        }catch(_){}
+        }catch(e){return {id,sucesso:false,erro:"Excluído no ML, mas falhou a limpeza do banco: "+e.message};}
 
         return {
             id,
@@ -13976,6 +13980,28 @@ async function excluirItemRestritoV41(itemId,token,sellerId,minSalesProtected=0)
         };
     }
 }
+
+
+// V116: seleção exata por SKU e situação, limitada à conta autenticada.
+app.post('/api/v116/excluir-sku',async(req,res)=>{
+ const token=obterToken(req); if(!token)return respostaErro(res,401,'Token não fornecido.');
+ try{
+  const me=await usuarioML(token), sku=String(req.body?.sku||'').trim().toLowerCase(), status=String(req.body?.status||'');
+  if(!sku || !['','active','paused','inactive','closed','under_review'].includes(status))return respostaErro(res,400,'SKU ou situação inválida.');
+  const args=[me.id,sku,status];
+  const where="seller_id=$1 AND lower(trim(coalesce(sku,'')))=$2 AND ($3='' OR status=$3)";
+  if(req.body?.preview===true){
+   const r=await dbQuery(`SELECT item_id FROM ml_items WHERE ${where} ORDER BY item_id`,args);
+   return res.json({seller_id:String(me.id),ids:r.rows.map(x=>x.item_id)});
+  }
+  const ids=[...new Set(Array.isArray(req.body?.ids)?req.body.ids.map(String):[])];
+  if(ids.length!==1 || req.body?.confirm!==true)return respostaErro(res,400,'Confirmação e um ID obrigatórios.');
+  const r=await dbQuery(`SELECT item_id FROM ml_items WHERE ${where} AND item_id=$4`,[...args,ids[0]]);
+  if(!r.rows.length)return respostaErro(res,409,'Anúncio não corresponde mais ao filtro.');
+  const resultado=await excluirItemRestritoV41(ids[0],token,me.id,0,{sku,status});
+  res.json({resultado});
+ }catch(e){respostaErro(res,500,e.message);}
+});
 
 app.post('/api/v41/anuncios-restritos/excluir-lote',async(req,res)=>{
     const token=obterToken(req);
