@@ -13815,33 +13815,39 @@ function erroExclusaoPtV41(status,d){
     return raw?`Mercado Livre: ${raw}`:`O Mercado Livre recusou a exclus\u00e3o (HTTP ${status}).`;
 }
 // V114: fila única de requisições de exclusão, respeitando Retry-After.
-let filaExclusaoV114=Promise.resolve();
-let proximaExclusaoV114=0;
-let intervaloExclusaoV114=350;
-const esperaExclusaoV114=ms=>new Promise(r=>setTimeout(r,ms));
-function mlFetchExclusaoV114(url,token,options={}){
- const tarefa=filaExclusaoV114.then(async()=>{
-  for(let tentativa=0;tentativa<4;tentativa++){
-   await esperaExclusaoV114(Math.max(0,proximaExclusaoV114-Date.now()));
-   let r;
-   try{r=await mlFetch(url,token,options);}catch(e){
-    proximaExclusaoV114=Date.now()+2000;
-    if(tentativa===3)throw e;
-    continue;
-   }
-   proximaExclusaoV114=Date.now()+intervaloExclusaoV114;
-   if(r.status!==429 && r.status<500)return r;
-   const h=r.headers.get('retry-after');
-   const segundos=h!==null && /^\d+(\.\d+)?$/.test(h)?Number(h)*1000:Date.parse(h)-Date.now();
-   const pausa=Math.max(1000*2**tentativa,Number.isFinite(segundos)?segundos:0)+Math.random()*500;
-   if(r.status===429)intervaloExclusaoV114=Math.min(3000,intervaloExclusaoV114*2);
-   proximaExclusaoV114=Date.now()+pausa;
-   if(tentativa===3 || pausa>8000)return r;
-   try{await r.body?.cancel();}catch(_){}
-  }
+// V121: fila concorrente global, com pausa compartilhada em caso de 429.
+let ativosExclusaoV121=0, limiteExclusaoV121=12, pausaExclusaoV121=0, sucessosExclusaoV121=0;
+const filaExclusaoV121=[];
+let timerExclusaoV121=null;
+function drenarExclusaoV121(){
+ if(timerExclusaoV121){clearTimeout(timerExclusaoV121);timerExclusaoV121=null;}
+ if(Date.now()<pausaExclusaoV121){timerExclusaoV121=setTimeout(drenarExclusaoV121,pausaExclusaoV121-Date.now());return;}
+ while(filaExclusaoV121.length && ativosExclusaoV121<limiteExclusaoV121){
+  const t=filaExclusaoV121.shift();ativosExclusaoV121++;
+  Promise.resolve().then(t.run).then(t.resolve,t.reject).finally(()=>{ativosExclusaoV121--;drenarExclusaoV121();});
+ }
+}
+async function mlFetchExclusaoV114(url,token,options={}){
+ for(let tentativa=0;;tentativa++){
+ const resposta=await enfileirarExclusaoV122(url,token,options);
+ if(resposta.status!==429 || tentativa>=4)return resposta;
+ if(resposta.body)await resposta.body.cancel().catch(()=>{});
+ }
+}
+function enfileirarExclusaoV122(url,token,options={}){
+ return new Promise((resolve,reject)=>{
+  filaExclusaoV121.push({resolve,reject,run:async()=>{
+   const r=await mlFetch(url,token,{...options,signal:AbortSignal.timeout(25000)});
+   if(r.status===429 || r.status===503){
+    const h=r.headers.get('retry-after');const ms=h!==null && /^\d+(\.\d+)?$/.test(h)?Number(h)*1000:Date.parse(h)-Date.now();
+    const now=Date.now();
+    if(now>=pausaExclusaoV121)limiteExclusaoV121=Math.max(1,Math.floor(limiteExclusaoV121/2));
+    pausaExclusaoV121=Math.max(pausaExclusaoV121,now+Math.max(3000,Number.isFinite(ms)?ms:0));
+    sucessosExclusaoV121=0;
+   }else if(r.ok && Date.now()>=pausaExclusaoV121 && ++sucessosExclusaoV121>=Math.max(24,limiteExclusaoV121*2)){sucessosExclusaoV121=0;limiteExclusaoV121=Math.min(100,limiteExclusaoV121+2);}
+   return r;
+  }});drenarExclusaoV121();
  });
- filaExclusaoV114=tarefa.catch(()=>{});
- return tarefa;
 }
 async function putItemV41(itemId,token,body){
     const r=await mlFetchExclusaoV114(`${ML_API}/items/${encodeURIComponent(itemId)}`,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
