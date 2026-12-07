@@ -20015,18 +20015,7 @@ async function excluirSkuV116(){
   const preview=await call({preview:true});const ids=preview.ids;
   if(!ids.length)return alert('Nenhum anúncio com SKU exato neste filtro.');
   if(prompt(`Exclusão definitiva de ${ids.length} anúncios com SKU ${sku}, situação ${status||'todas'}, inclusive anúncios com vendas. Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
-  for(const id of ids){
-   if(obterToken()!==token)throw new Error('Sessão alterada; operação interrompida.');
-   const d=await call({ids:[id],confirm:true});
-   if(d.resultado?.sucesso){
-    ok++;await idbRemoverItensV99([id]);
-    anunciosRestritosV40=anunciosRestritosV40.filter(x=>String(x.id)!==String(id));
-    const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>String(x.id)!==String(id))});}
-    contarRestritosV115();
-   }else{fail++;console.warn('Exclusão SKU',id,d.resultado?.erro);}
-   out.textContent=`${ok+fail}/${ids.length} · ${ok} excluídos · ${fail} falhas`;
-   if((ok+fail)%20===0)await v88CarregarGestaoLocal(1,{silencioso:true});
-  }
+  const resultado=await executarExclusoesV119(ids,token,id=>call({ids:[id],confirm:true}),(o,f,p,l)=>{ok=o;fail=f;out.textContent=`${p}/${ids.length} · ${o} excluídos · ${f} falhas · lote ${l}`;});
   alert(`${ok} excluídos; ${fail} falhas. Falhas permanecem para revisão.`);
  }catch(e){alert(`Interrompido: ${e.message}. ${ok} excluídos; ${fail} falhas.`);}
  finally{exclusaoSkuV116=false;btn.disabled=false;await v88CarregarGestaoLocal(1,{silencioso:true}).catch(console.warn);}
@@ -20081,14 +20070,32 @@ async function excluirItensV117(ids){
  const token=obterToken();if(!token||token!==tokenSelecaoV117)return alert('Atualize a lista da conta antes de excluir.');
  if(prompt(`Excluir definitivamente ${ids.length} anúncio(s) selecionado(s), inclusive com vendas, no Mercado Livre? Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
  excluindoV117=true;atualizarSelecaoV117();let ok=0,fail=0;const erros=[];const out=document.getElementById('progresso-v117');
- try{for(const id of ids){if(obterToken()!==token)throw new Error('Sessão alterada');
- try{const r=await fetch(`${RENDER_URL}/api/v117/excluir-item`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({id,confirm:true})});const d=await r.json();if(!r.ok||!d.resultado?.sucesso)throw new Error(d.resultado?.erro||d.erro||`HTTP ${r.status}`);
- ok++;selecionadosV117.delete(id);cacheItens=cacheItens.filter(x=>String(x.id)!==id);montarTabelaGestao(cacheItens);
- try{await idbRemoverItensV99([id]);anunciosRestritosV40=anunciosRestritosV40.filter(x=>String(x.id)!==id);const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>String(x.id)!==id)});}contarRestritosV115();}catch(e){console.warn('Limpeza cache',e);}
- }catch(e){fail++;erros.push(id+': '+e.message);console.warn(id,e);}
- out.textContent=`${ok+fail}/${ids.length} · ${ok} excluídos · ${fail} falhas`;await new Promise(r=>setTimeout(r,350));}
+ try{const resultado=await executarExclusoesV119(ids,token,async id=>{const r=await fetch(`${RENDER_URL}/api/v117/excluir-item`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({id,confirm:true})});const d=await r.json();if(!r.ok)throw new Error(`HTTP ${r.status}: ${d.erro||''}`);return d;},(o,f,p,l)=>{ok=o;fail=f;out.textContent=`${p}/${ids.length} · ${o} excluídos · ${f} falhas · lote ${l}`;});erros.push(...resultado.erros);
  alert(`${ok} excluídos; ${fail} falhas.\n${erros.slice(0,5).join('\n')}`);
  }catch(e){alert(`Interrompido: ${e.message}. ${ok} excluídos; ${fail} falhas.`);}finally{excluindoV117=false;atualizarSelecaoV117();await v88CarregarGestaoLocal(1,{silencioso:true});}
+}
+
+// V119: até 100 operações por lote, com redução adaptativa em caso de limite.
+async function executarExclusoesV119(ids, token, call, progress){
+ let ok=0,fail=0,limite=100; const erros=[];
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ for(let pos=0;pos<ids.length;){
+  if(obterToken()!==token)throw new Error('Sessão alterada');
+  const lote=ids.slice(pos,pos+limite); let limitado=false;
+  const resultados=await Promise.all(lote.map(async id=>{
+   try{const d=await call(id);if(!d.resultado?.sucesso)throw new Error(d.resultado?.erro||'Exclusão não confirmada');return {id,ok:true};}
+   catch(e){return {id,ok:false,erro:e.message};}
+  }));
+  const removidos=resultados.filter(x=>x.ok).map(x=>x.id);
+  for(const x of resultados){if(x.ok)ok++;else{fail++;erros.push(x.id+': '+x.erro);if(/429|too.many.requests|limite|rate.limit/i.test(x.erro))limitado=true;}}
+  if(obterToken()!==token)throw new Error('Sessão alterada; confira os resultados no servidor.');
+  if(removidos.length){const set=new Set(removidos);for(const id of set)selecionadosV117.delete(id);cacheItens=cacheItens.filter(x=>!set.has(String(x.id)));montarTabelaGestao(cacheItens);
+   try{await idbRemoverItensV99(removidos);anunciosRestritosV40=anunciosRestritosV40.filter(x=>!set.has(String(x.id)));const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>!set.has(String(x.id)))});}contarRestritosV115();}catch(e){console.warn('Limpeza cache',e);}
+  }
+  pos+=lote.length;progress(ok,fail,pos,limite);
+  if(limitado){limite=Math.max(5,Math.floor(limite/2));await sleep(10000);}else await sleep(350);
+ }
+ return {ok,fail,erros};
 }
 </script>
 </body>
