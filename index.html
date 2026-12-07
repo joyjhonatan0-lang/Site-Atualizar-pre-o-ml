@@ -2616,6 +2616,7 @@ button:disabled{opacity:.45!important}
                     &#128666; Puxar fretes
                 </button>
 
+                <button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button><span id="excluir-sku-progresso-v116" class="text-xs text-red-300"></span>
                 <button onclick="abrirPausaMassaV101()" class="text-[10px] bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded-lg text-white font-black" title="Pausar anúncios ativos em massa por todos, SKU ou MLB">&#9208; Pausar em massa</button>
 
                 <div class="flex items-center gap-1 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-1">
@@ -20000,5 +20001,36 @@ window.sincronizarFretesApi=()=>custosV113('fretes').catch(e=>console.warn(e));
 
 </script>
 
+<script>
+let exclusaoSkuV116=false;
+async function excluirSkuV116(){
+ if(exclusaoSkuV116)return;
+ const sku=String(gestaoBusca||'').trim(),status=String(gestaoStatusV76||''),token=obterToken();
+ if(!sku||!token)return alert('Pesquise primeiro pelo SKU exato e clique em Buscar.');
+ const btn=document.getElementById('excluir-sku-v116'),out=document.getElementById('excluir-sku-progresso-v116');
+ exclusaoSkuV116=true;btn.disabled=true;
+ let ok=0,fail=0;
+ const call=async body=>{const r=await fetch(`${RENDER_URL}/api/v116/excluir-sku`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({sku,status,...body})});const d=await r.json();if(!r.ok)throw new Error(d.erro||`HTTP ${r.status}`);return d;};
+ try{
+  const preview=await call({preview:true});const ids=preview.ids;
+  if(!ids.length)return alert('Nenhum anúncio com SKU exato neste filtro.');
+  if(prompt(`Exclusão definitiva de ${ids.length} anúncios com SKU ${sku}, situação ${status||'todas'}, inclusive anúncios com vendas. Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
+  for(const id of ids){
+   if(obterToken()!==token)throw new Error('Sessão alterada; operação interrompida.');
+   const d=await call({ids:[id],confirm:true});
+   if(d.resultado?.sucesso){
+    ok++;await idbRemoverItensV99([id]);
+    anunciosRestritosV40=anunciosRestritosV40.filter(x=>String(x.id)!==String(id));
+    const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>String(x.id)!==String(id))});}
+    contarRestritosV115();
+   }else{fail++;console.warn('Exclusão SKU',id,d.resultado?.erro);}
+   out.textContent=`${ok+fail}/${ids.length} · ${ok} excluídos · ${fail} falhas`;
+   if((ok+fail)%20===0)await v88CarregarGestaoLocal(1,{silencioso:true});
+  }
+  alert(`${ok} excluídos; ${fail} falhas. Falhas permanecem para revisão.`);
+ }catch(e){alert(`Interrompido: ${e.message}. ${ok} excluídos; ${fail} falhas.`);}
+ finally{exclusaoSkuV116=false;btn.disabled=false;await v88CarregarGestaoLocal(1,{silencioso:true}).catch(console.warn);}
+}
+</script>
 </body>
 </html>
