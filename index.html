@@ -2630,6 +2630,12 @@ button:disabled{opacity:.45!important}
         </div>
 
 
+        <div id="exclusao-painel-v120" hidden style="padding:16px;margin:12px;border:1px solid #783535;border-radius:12px;background:#15131b;color:#fff" role="status" aria-live="polite">
+          <div style="font-weight:bold;color:#fca5a5">PROGRESSO DA EXCLUSÃO EM MASSA</div>
+          <div id="exclusao-info-v120" style="margin:10px 0"></div>
+          <progress id="exclusao-barra-v120" value="0" max="100" style="width:100%;height:12px;accent-color:#ef4444"></progress>
+          <div id="exclusao-detalhe-v120" style="margin-top:8px;font-size:12px"></div>
+        </div>
         <div id="gestao-filtros-v76" class="px-5 py-3 border-b border-slate-800 bg-slate-950/20 flex flex-col lg:flex-row lg:items-center gap-3">
             <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[10px] uppercase tracking-[.12em] text-slate-500 font-black">Ordenar</span>
@@ -18437,6 +18443,7 @@ function alternarProcessCenterV103(){
 
 function nomeProcessoV103(tipo){
   return {
+    exclusao_v120:'Exclusão em massa',
     anuncios:'Sincronização de anúncios',
     precos:'Sincronização de preços',
     fretes:'Sincronização de fretes',
@@ -20077,17 +20084,29 @@ async function excluirItensV117(ids){
 
 // V119: até 100 operações por lote, com redução adaptativa em caso de limite.
 async function executarExclusoesV119(ids, token, call, progress){
- let ok=0,fail=0,limite=100; const erros=[];
+ let ok=0,fail=0,limite=100,emVoo=0; const erros=[];
+ const mostrar=(status='running')=>{
+  const total=ids.length, feitos=ok+fail, pct=Math.floor(feitos*100/Math.max(1,total));
+  document.getElementById('exclusao-painel-v120').hidden=false;
+  document.getElementById('exclusao-info-v120').textContent=`${status==='running'?'Excluindo anúncios…':status==='completed'?'Concluído': 'Encerrado com pendências'} | ${pct}% | ${feitos}/${total} processados`;
+  document.getElementById('exclusao-barra-v120').value=pct;
+  const msg=`${ok} excluídos · ${fail} falhas · ${total-feitos} restantes · ${emVoo} em processamento · limite ${limite}`;
+  document.getElementById('exclusao-detalhe-v120').textContent=msg;
+  registrarProcessoLocalV103('exclusao_v120',{status,atual:feitos,total,mensagem:msg});
+ };
+ mostrar();
+ try {
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  for(let pos=0;pos<ids.length;){
   if(obterToken()!==token)throw new Error('Sessão alterada');
-  const lote=ids.slice(pos,pos+limite); let limitado=false;
+  const lote=ids.slice(pos,pos+limite); let limitado=false; emVoo=lote.length; mostrar();
   const resultados=await Promise.all(lote.map(async id=>{
-   try{const d=await call(id);if(!d.resultado?.sucesso)throw new Error(d.resultado?.erro||'Exclusão não confirmada');return {id,ok:true};}
-   catch(e){return {id,ok:false,erro:e.message};}
+   try{const d=await call(id);if(!d.resultado?.sucesso)throw new Error(d.resultado?.erro||'Exclusão não confirmada');ok++;return {id,ok:true};}
+   catch(e){fail++;return {id,ok:false,erro:e.message};}
+   finally{emVoo--;mostrar();}
   }));
   const removidos=resultados.filter(x=>x.ok).map(x=>x.id);
-  for(const x of resultados){if(x.ok)ok++;else{fail++;erros.push(x.id+': '+x.erro);if(/429|too.many.requests|limite|rate.limit/i.test(x.erro))limitado=true;}}
+  for(const x of resultados){if(!x.ok){erros.push(x.id+': '+x.erro);if(/429|too.many.requests|limite|rate.limit/i.test(x.erro))limitado=true;}}
   if(obterToken()!==token)throw new Error('Sessão alterada; confira os resultados no servidor.');
   if(removidos.length){const set=new Set(removidos);for(const id of set)selecionadosV117.delete(id);cacheItens=cacheItens.filter(x=>!set.has(String(x.id)));montarTabelaGestao(cacheItens);
    try{await idbRemoverItensV99(removidos);anunciosRestritosV40=anunciosRestritosV40.filter(x=>!set.has(String(x.id)));const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>!set.has(String(x.id)))});}contarRestritosV115();}catch(e){console.warn('Limpeza cache',e);}
@@ -20095,7 +20114,9 @@ async function executarExclusoesV119(ids, token, call, progress){
   pos+=lote.length;progress(ok,fail,pos,limite);
   if(limitado){limite=Math.max(5,Math.floor(limite/2));await sleep(10000);}else await sleep(350);
  }
+ mostrar(fail?'failed':'completed');
  return {ok,fail,erros};
+ }catch(e){emVoo=0;mostrar('failed');throw e;}
 }
 </script>
 </body>
