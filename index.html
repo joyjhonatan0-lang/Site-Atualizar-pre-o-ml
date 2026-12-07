@@ -2616,7 +2616,7 @@ button:disabled{opacity:.45!important}
                     &#128666; Puxar fretes
                 </button>
 
-                <button id="excluir-selecionados-v117" onclick="excluirItensV117([...selecionadosV117])" class="text-[10px] bg-red-700 px-3 py-2 rounded-lg text-white font-black" disabled>Excluir selecionados (0)</button><button onclick="selecionadosV117.clear(); atualizarSelecaoV117()" class="text-xs text-slate-300">Limpar seleção</button><span id="progresso-v117" class="text-xs text-red-300"></span><button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button><span id="excluir-sku-progresso-v116" class="text-xs text-red-300"></span>
+                <div class="flex gap-3 items-center text-xs text-slate-300" aria-live="polite"><span>Filtrados: <b id="total-filtro-v118" class="text-yellow-400">—</b></span><span>Selecionados: <b id="total-selecao-v118" class="text-emerald-400">0</b></span><span id="aviso-v118"></span></div><button id="selecionar-todos-v118" onclick="selecionarTodosV118()" class="text-[10px] bg-yellow-400 text-black px-3 py-2 rounded-lg font-black" disabled>Selecionar todos do SKU</button><button id="excluir-selecionados-v117" onclick="excluirItensV117([...selecionadosV117])" class="text-[10px] bg-red-700 px-3 py-2 rounded-lg text-white font-black" disabled>Excluir selecionados (0)</button><button onclick="selecionadosV117.clear(); atualizarSelecaoV117()" class="text-xs text-slate-300">Limpar seleção</button><span id="progresso-v117" class="text-xs text-red-300"></span><button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button><span id="excluir-sku-progresso-v116" class="text-xs text-red-300"></span>
                 <button onclick="abrirPausaMassaV101()" class="text-[10px] bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded-lg text-white font-black" title="Pausar anúncios ativos em massa por todos, SKU ou MLB">&#9208; Pausar em massa</button>
 
                 <div class="flex items-center gap-1 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-1">
@@ -20004,7 +20004,7 @@ window.sincronizarFretesApi=()=>custosV113('fretes').catch(e=>console.warn(e));
 <script>
 let exclusaoSkuV116=false;
 async function excluirSkuV116(){
- if(exclusaoSkuV116||excluindoV117)return;
+ if(exclusaoSkuV116||excluindoV117||selecionandoV118)return;
  const sku=String(gestaoBusca||'').trim(),status=String(gestaoStatusV76||''),token=obterToken();
  if(!sku||!token)return alert('Pesquise primeiro pelo SKU exato e clique em Buscar.');
  const btn=document.getElementById('excluir-sku-v116'),out=document.getElementById('excluir-sku-progresso-v116');
@@ -20035,10 +20035,33 @@ async function excluirSkuV116(){
 
 <script>
 const selecionadosV117=new Set();
+let selecionandoV118=false, filtroSelecaoV118='';
+function chaveFiltroV118(){return JSON.stringify([String(gestaoBusca||'').trim().toLowerCase(),String(gestaoStatusV76||'')]);}
+function atualizarPainelV118(){
+ const total=document.getElementById('total-filtro-v118'), sel=document.getElementById('total-selecao-v118'), btn=document.getElementById('selecionar-todos-v118');
+ if(total)total.textContent=Number(gestaoTotalFiltro||0).toLocaleString('pt-BR');
+ if(sel)sel.textContent=selecionadosV117.size.toLocaleString('pt-BR');
+ if(btn)btn.disabled=selecionandoV118||excluindoV117||exclusaoSkuV116||!String(gestaoBusca||'').trim();
+}
+async function selecionarTodosV118(){
+ if(selecionandoV118||excluindoV117||exclusaoSkuV116)return;
+ const sku=String(gestaoBusca||'').trim(), status=String(gestaoStatusV76||''), token=obterToken(), scope=chaveFiltroV118();
+ if(!sku||!token)return;
+ const aviso=document.getElementById('aviso-v118');selecionandoV118=true;atualizarSelecaoV117();aviso.textContent='Consultando SKU…';
+ try{
+ const r=await fetch(`${RENDER_URL}/api/v116/excluir-sku`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({sku,status,preview:true})});
+ const d=await r.json();if(!r.ok||!Array.isArray(d.ids))throw new Error(d.erro||'Falha na consulta');
+ if(token!==obterToken()||scope!==chaveFiltroV118())throw new Error('Filtro ou conta alterados. Repita a seleção.');
+ selecionadosV117.clear();for(const id of d.ids)selecionadosV117.add(String(id));tokenSelecaoV117=token;filtroSelecaoV118=scope;
+ aviso.textContent=`SKU exato: ${selecionadosV117.size.toLocaleString('pt-BR')} em todas as páginas`;
+ }catch(e){aviso.textContent=e.message;}finally{selecionandoV118=false;atualizarSelecaoV117();}
+}
+
 let excluindoV117=false, tokenSelecaoV117=null;
 function atualizarSelecaoV117(){
+ atualizarPainelV118();
  const b=document.getElementById('excluir-selecionados-v117');
- if(b){b.textContent=`Excluir selecionados (${selecionadosV117.size})`;b.disabled=excluindoV117||!selecionadosV117.size;}
+ if(b){b.textContent=`Excluir selecionados (${selecionadosV117.size})`;b.disabled=selecionandoV118||excluindoV117||!selecionadosV117.size;}
  const checks=[...document.querySelectorAll('#tabela-gestao input[data-v117]')];
  checks.forEach(c=>{c.checked=selecionadosV117.has(c.dataset.v117);c.disabled=excluindoV117;});
  const all=document.getElementById('selecionar-pagina-v117');if(all){all.checked=checks.length>0&&checks.every(c=>c.checked);all.indeterminate=checks.some(c=>c.checked)&&!all.checked;all.disabled=excluindoV117;}
@@ -20046,13 +20069,14 @@ function atualizarSelecaoV117(){
 function selecionarPaginaV117(checked){if(excluindoV117)return;for(const c of document.querySelectorAll('#tabela-gestao input[data-v117]')){if(checked)selecionadosV117.add(c.dataset.v117);else selecionadosV117.delete(c.dataset.v117);}atualizarSelecaoV117();}
 const tabelaBaseV117=montarTabelaGestao;
 montarTabelaGestao=function(itens){
- const token=obterToken();if(token!==tokenSelecaoV117){selecionadosV117.clear();tokenSelecaoV117=token;}
+ const token=obterToken();const scope=chaveFiltroV118();if(scope!==filtroSelecaoV118){selecionadosV117.clear();filtroSelecaoV118=scope;const a=document.getElementById('aviso-v118');if(a)a.textContent='';}if(token!==tokenSelecaoV117){selecionadosV117.clear();tokenSelecaoV117=token;}
  tabelaBaseV117(itens);
  const rows=document.querySelectorAll('#tabela-gestao tr');
  itens.forEach((item,i)=>{const row=rows[i];if(!row)return;const id=String(item.id);const c=document.createElement('input');c.type='checkbox';c.dataset.v117=id;c.className='mr-2 accent-yellow-400';c.setAttribute('aria-label','Selecionar '+id);c.onchange=()=>{if(c.checked)selecionadosV117.add(id);else selecionadosV117.delete(id);atualizarSelecaoV117();};row.cells[0].prepend(c);
  const b=document.createElement('button');b.textContent='Excluir';b.className='block w-full bg-red-700 hover:bg-red-600 text-white text-xs rounded-lg px-3 py-2 mt-1';b.onclick=()=>excluirItensV117([id]);row.cells[row.cells.length-1].append(b);});atualizarSelecaoV117();
 };
 async function excluirItensV117(ids){
+ if(selecionandoV118)return;
  if(excluindoV117||exclusaoSkuV116||!ids.length)return;
  const token=obterToken();if(!token||token!==tokenSelecaoV117)return alert('Atualize a lista da conta antes de excluir.');
  if(prompt(`Excluir definitivamente ${ids.length} anúncio(s) selecionado(s), inclusive com vendas, no Mercado Livre? Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
