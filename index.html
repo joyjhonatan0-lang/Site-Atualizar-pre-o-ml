@@ -20112,7 +20112,7 @@ async function executarExclusoesV119(ids, token, call, progress){
    try{await idbRemoverItensV99(removidos);anunciosRestritosV40=anunciosRestritosV40.filter(x=>!set.has(String(x.id)));const scope=scopeRestritosV115();if(scope){const cache=await idbMetaV32('restritos_v115:'+scope);if(Array.isArray(cache?.itens))await idbSalvarMetaV32({...cache,itens:cache.itens.filter(x=>!set.has(String(x.id)))});}contarRestritosV115();}catch(e){console.warn('Limpeza cache',e);}
   }
   pos+=lote.length;progress(ok,fail,pos,limite);
-  if(limitado){limite=Math.max(5,Math.floor(limite/2));await sleep(10000);}else await sleep(350);
+  if(limitado){limite=Math.max(5,Math.floor(limite/2));await sleep(10000);}else await sleep(0);
  }
  mostrar(fail?'failed':'completed');
  return {ok,fail,erros};
