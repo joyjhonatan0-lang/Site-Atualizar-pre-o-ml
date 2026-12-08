@@ -10783,7 +10783,7 @@ async function buscarItensBulkFreteRapido(token,ids,limiteConcorrencia=null,incr
             for(let tentativa=1;tentativa<=4;tentativa++){
                 try{
                     const r=await mlFetchFreteComTimeout(
-                        `${ML_API}/${incremental?"items":"items/bulk"}?ids=${(incremental?bloco.filter(id=>!mapa[id]):bloco).join(',')}`,
+                        `${ML_API}/items?ids=${(incremental?bloco.filter(id=>!mapa[id]):bloco).join(',')}`,
                         token,
                         15000
                     );
@@ -17420,7 +17420,7 @@ app.post('/api/v113/custos',async(req,res)=>{
  let failed=0; const fees=new Map(); const fretes=[]; const precos=[]; const erros=[];
  await mapLimitV21(ids,tipo==='precos'?12:2,async id=>{
  try{
- const item=bulk.mapa[id]; if(!item||String(item.seller_id)!==String(seller))throw new Error('Detalhes indisponíveis');
+ const item=bulk.mapa[id]; if(!item)throw new Error(bulk.falhas.get(id)||'Detalhes indisponíveis'); if(String(item.seller_id)!==String(seller))throw new Error('Anúncio sem confirmação de titularidade');
  if(tipo==='precos'){
  const key=chaveComissaoDiretaV87(item);
  if(!fees.has(key))fees.set(key,consultarComissaoItemV28(item,token));
@@ -17436,6 +17436,8 @@ app.post('/api/v113/custos',async(req,res)=>{
  }
  }catch(e){failed++; erros.push({id,erro:String(e.message)});}
  });
+ if(erros.length)console.warn('[CUSTOS V127]',tipo,failed,'falhas',JSON.stringify(erros.slice(0,5)));
+ if(failed===ids.length)return respostaErro(res,503,'Lote sem sucesso: '+(erros[0]?.erro||'Erro desconhecido'));
  if(precos.length)await dbQuery(`UPDATE ml_items m SET price=v.price,sale_fee=v.fee,commission_percentage=v.pct,commission_synced_at=NOW(),net_received=v.price-v.fee-m.shipping_cost,freight_synced_at=CASE WHEN m.price IS DISTINCT FROM v.price THEN NULL ELSE m.freight_synced_at END FROM jsonb_to_recordset($2::jsonb) AS v(id text,price numeric,fee numeric,pct numeric) WHERE m.seller_id=$1 AND m.item_id=v.id`,[seller,JSON.stringify(precos)]);
  if(tipo==='fretes'){if(fretes.length)await atualizarFretesDbLote(seller,fretes);if(erros.length)await marcarErrosFreteDbLote(seller,erros);}
  return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<(tipo==='precos'?1000:20),erros});
