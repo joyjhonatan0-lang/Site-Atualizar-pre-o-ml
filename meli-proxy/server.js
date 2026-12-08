@@ -3830,73 +3830,23 @@ app.post('/api/v101/anuncios/qualidade-lote',async(req,res)=>{
     if(!token)return respostaErro(res,401,'Conecte uma conta Mercado Livre.');
 
     try{
-        const me=await usuarioML(token);
-        const sellerId=String(me.id);
-
-        const ids=[...new Set(
-          (Array.isArray(req.body?.ids)?req.body.ids:[])
-            .map(x=>String(x||'').trim().toUpperCase())
-            .filter(x=>/^MLB\d+$/.test(x))
-        )].slice(0,100);
-
-        if(!ids.length){
-            return res.json({sucesso:true,resultados:[]});
-        }
-
-        const bulk=await buscarItensBulkFreteRapido(token,ids);
-        const mapa=bulk?.mapa||{};
-
-        const resultados=(
-          await mapLimitV21(ids,6,async id=>{
-            const item=mapa[id];
-
-            if(!item || String(item.seller_id||'')!==sellerId){
-                return {
-                    id,
-                    sucesso:false,
-                    erro:'Anúncio não encontrado na conta conectada.'
-                };
+        const ids=[...new Set((Array.isArray(req.body?.ids)?req.body.ids:[]).map(x=>String(x||'').trim().toUpperCase()).filter(x=>/^MLB\d+$/.test(x)))].slice(0,20);
+        // O endpoint oficial valida se o token pertence ao vendedor.
+        const resultados=await mapLimitV21(ids,4,async id=>{
+          try{
+            let r;
+            for(let tentativa=0;tentativa<2;tentativa++){
+              r=await mlFetchFreteComTimeout(`${ML_API}/item/${encodeURIComponent(id)}/performance`,token,12000);
+              if(r.status!==429 && r.status<500)break;
+              if(tentativa===0){const retry=Number(r.headers.get('retry-after'));if(retry>5)break;await esperarFrete(Math.max(1000,(retry||0)*1000));}
             }
-
-            let r=await mlFetch(
-              `${ML_API}/item/${encodeURIComponent(id)}/performance`,
-              token
-            );
-            let d=await jsonSeguro(r);
-
-            if(r.status===404){
-                r=await mlFetch(
-                  `${ML_API}/items/${encodeURIComponent(id)}/performance`,
-                  token
-                );
-                d=await jsonSeguro(r);
-            }
-
-            if(!r.ok){
-                return {
-                    id,
-                    sucesso:false,
-                    title:String(item.title||''),
-                    erro:formatarErroMercadoLivre(d)||`HTTP ${r.status}`
-                };
-            }
-
-            return {
-                id,
-                sucesso:true,
-                title:String(item.title||''),
-                score:Number.isFinite(Number(d?.score))
-                  ?Math.max(0,Math.min(100,Number(d.score)))
-                  :null,
-                level:String(d?.level_wording||d?.level||''),
-                calculated_at:d?.calculated_at||null,
-                pending_actions:Array.isArray(d?.buckets)
-                  ?d.buckets.filter(x=>String(x?.status||'').toUpperCase()==='PENDING').length
-                  :0
-            };
-          })
-        ).filter(Boolean);
-
+            const d=await jsonSeguro(r);
+            if(!r.ok)return {id,sucesso:false,status:r.status,erro:formatarErroMercadoLivre(d)||`HTTP ${r.status}`};
+            const score=d?.score;
+            if(score==null||score===''||!Number.isFinite(Number(score))||Number(score)<0||Number(score)>100)return {id,sucesso:false,erro:'Pontuação não informada pelo ML'};
+            return {id,sucesso:true,score:Number(score),level:String(d.level_wording||d.level||''),calculated_at:d.calculated_at||null,pending_actions:Array.isArray(d.buckets)?d.buckets.filter(x=>x?.status==='PENDING').length:0};
+          }catch(e){return {id,sucesso:false,erro:String(e.message||e)};}
+        });
         res.json({sucesso:true,resultados});
     }catch(e){
         respostaErro(res,500,'Erro ao consultar qualidade dos anúncios: '+e.message);
@@ -17463,19 +17413,20 @@ app.post('/api/v113/custos',async(req,res)=>{
  const tipo=req.body?.tipo; if(!['precos','fretes'].includes(tipo))return respostaErro(res,400,'Tipo inválido');
  const after=String(req.body?.after||'');
  const count=await dbQuery('SELECT count(*)::int total FROM ml_items WHERE seller_id=$1',[seller]);
- const q=await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id>$2 ORDER BY item_id LIMIT 20',[seller,after]);
+ const q=await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id>$2 ORDER BY item_id LIMIT $3',[seller,after,tipo==='precos'?1000:20]);
  const ids=q.rows.map(x=>String(x.item_id));
  if(!ids.length)return res.json({sucesso:true,total:count.rows[0].total,done:true,processed:0,failed:0,after});
- const bulk=await buscarItensBulkFreteRapido(token,ids,2,true);
- let failed=0; const fees=new Map(); const fretes=[]; const erros=[];
- await mapLimitV21(ids,2,async id=>{
+ const bulk=await buscarItensBulkFreteRapido(token,ids,tipo==='precos'?8:2,false);
+ let failed=0; const fees=new Map(); const fretes=[]; const precos=[]; const erros=[];
+ await mapLimitV21(ids,tipo==='precos'?12:2,async id=>{
  try{
  const item=bulk.mapa[id]; if(!item||String(item.seller_id)!==String(seller))throw new Error('Detalhes indisponíveis');
  if(tipo==='precos'){
  const key=chaveComissaoDiretaV87(item);
  if(!fees.has(key))fees.set(key,consultarComissaoItemV28(item,token));
  const fee=await fees.get(key);
- await dbQuery(`UPDATE ml_items SET price=$3,sale_fee=$4,commission_percentage=$5,commission_synced_at=NOW(),net_received=$3-$4-shipping_cost,freight_synced_at=CASE WHEN price IS DISTINCT FROM $3 THEN NULL ELSE freight_synced_at END WHERE seller_id=$1 AND item_id=$2`,[seller,id,item.price,fee.sale_fee_amount,fee.percentage_fee]);
+ if(item.price==null||!Number.isFinite(Number(item.price)))throw new Error('Preço indisponível');
+ precos.push({id,price:Number(item.price),fee:fee.sale_fee_amount,pct:fee.percentage_fee});
  }else{
  if(item.shipping?.free_shipping===false && item.shipping?.mode==='me2'){
  // Consultar a API também para envios sem frete grátis; não presumir custo zero.
@@ -17485,8 +17436,9 @@ app.post('/api/v113/custos',async(req,res)=>{
  }
  }catch(e){failed++; erros.push({id,erro:String(e.message)});}
  });
+ if(precos.length)await dbQuery(`UPDATE ml_items m SET price=v.price,sale_fee=v.fee,commission_percentage=v.pct,commission_synced_at=NOW(),net_received=v.price-v.fee-m.shipping_cost,freight_synced_at=CASE WHEN m.price IS DISTINCT FROM v.price THEN NULL ELSE m.freight_synced_at END FROM jsonb_to_recordset($2::jsonb) AS v(id text,price numeric,fee numeric,pct numeric) WHERE m.seller_id=$1 AND m.item_id=v.id`,[seller,JSON.stringify(precos)]);
  if(tipo==='fretes'){if(fretes.length)await atualizarFretesDbLote(seller,fretes);if(erros.length)await marcarErrosFreteDbLote(seller,erros);}
- return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<20,erros});
+ return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<(tipo==='precos'?1000:20),erros});
  }catch(e){return respostaErro(res,503,e.message);}
 });
 
