@@ -2616,7 +2616,7 @@ button:disabled{opacity:.45!important}
                     &#128666; Puxar fretes
                 </button>
 
-                <div class="flex gap-3 items-center text-xs text-slate-300" aria-live="polite"><span>Filtrados: <b id="total-filtro-v118" class="text-yellow-400">—</b></span><span>Selecionados: <b id="total-selecao-v118" class="text-emerald-400">0</b></span><span id="aviso-v118"></span></div><button id="selecionar-todos-v118" onclick="selecionarTodosV118()" class="text-[10px] bg-yellow-400 text-black px-3 py-2 rounded-lg font-black" disabled>Selecionar todos do SKU</button><button id="excluir-selecionados-v117" onclick="excluirItensV117([...selecionadosV117])" class="text-[10px] bg-red-700 px-3 py-2 rounded-lg text-white font-black" disabled>Excluir selecionados (0)</button><button onclick="selecionadosV117.clear(); atualizarSelecaoV117()" class="text-xs text-slate-300">Limpar seleção</button><span id="progresso-v117" class="text-xs text-red-300"></span><button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button><span id="excluir-sku-progresso-v116" class="text-xs text-red-300"></span>
+                <div class="flex gap-3 items-center text-xs text-slate-300" aria-live="polite"><span>Filtrados: <b id="total-filtro-v118" class="text-yellow-400">—</b></span><span>Selecionados: <b id="total-selecao-v118" class="text-emerald-400">0</b></span><span id="aviso-v118"></span></div><button id="selecionar-todos-v118" onclick="selecionarTodosV118()" class="text-[10px] bg-yellow-400 text-black px-3 py-2 rounded-lg font-black" disabled>Selecionar todos do SKU</button><button id="excluir-selecionados-v117" onclick="excluirItensV117([...selecionadosV117])" class="text-[10px] bg-red-700 px-3 py-2 rounded-lg text-white font-black" disabled>Excluir selecionados (0)</button><button onclick="selecionadosV117.clear(); atualizarSelecaoV117()" class="text-xs text-slate-300">Limpar seleção</button><button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button>
                 <button onclick="abrirPausaMassaV101()" class="text-[10px] bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded-lg text-white font-black" title="Pausar anúncios ativos em massa por todos, SKU ou MLB">&#9208; Pausar em massa</button>
 
                 <div class="flex items-center gap-1 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-1">
@@ -2679,7 +2679,7 @@ button:disabled{opacity:.45!important}
 
                 <div id="sync-card-precos-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os &#183; lotes de 20 &#183; V93</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os + taxas &#183; lotes de 1.000 &#183; V126</div>
                         <div id="sync-status-precos-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -17952,7 +17952,7 @@ function qualidadeHtmlV101(item){
   return `<div class="min-w-[110px]">
     <div class="flex items-center gap-2"><span class="text-base font-black ${text}">${n.toFixed(0)}%</span><span class="text-[8px] text-slate-500">${escapeHtml(level)}</span></div>
     <div class="mt-1 h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${bar}" style="width:${n}%"></div></div>
-    <div class="text-[8px] text-slate-600 mt-1">${pend?`${pend} ação(ões) pendente(s)`:'Sem ação pendente'}</div>
+    <div class="text-[8px] text-slate-600 mt-1">${pend?`${pend} grupo(s) pendente(s)`:'Sem grupos pendentes'}</div>
   </div>`;
 }
 
@@ -17962,65 +17962,49 @@ montarTabelaGestao=function(itens){
   setTimeout(()=>carregarQualidadePaginaV101(itens),60);
 };
 
+let qualidadeFilaV125=null;
+const qualidadeFalhasV125=new Map();
 async function carregarQualidadePaginaV101(itens){
+  qualidadeFilaV125=Array.isArray(itens)?itens:[];
   if(qualidadePaginaEmCursoV101)return;
-  const agora=Date.now();
-  const alvos=(Array.isArray(itens)?itens:[]).filter(x=>{
-    const ts=x?.quality_checked_at?new Date(x.quality_checked_at).getTime():0;
-    return x?.id && (!Number.isFinite(Number(x.quality_score)) || !ts || agora-ts>6*60*60*1000);
-  }).slice(0,100);
-  if(!alvos.length)return;
-
   qualidadePaginaEmCursoV101=true;
+  const token=obterToken();
   try{
-    const r=await fetch(`${RENDER_URL}/api/v101/anuncios/qualidade-lote`,{
-      method:'POST',
-      headers:{'Content-Type':'application/json',Authorization:obterToken()},
-      body:JSON.stringify({ids:alvos.map(x=>x.id)})
-    });
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(d.erro||`HTTP ${r.status}`);
-
-    const alterados=[];
-    for(const q of (d.resultados||[])){
-      const id=String(q.id||'');
-      const item=masterMapV32.get(id);
-      if(!item)continue;
-
-      if(q.title){
-        item.title=tituloSomenteV76(q.title);
-        const idx=cacheItens.findIndex(x=>String(x.id)===id);
-        if(idx>=0){
-          cacheItens[idx].title=item.title;
-          const input=document.getElementById(`titulo_gestao_${idx}`);
-          const count=document.getElementById(`contador_titulo_gestao_${idx}`);
-          if(input&&document.activeElement!==input)input.value=item.title;
-          if(count)count.textContent=`${item.title.length}/60`;
+    while(qualidadeFilaV125 && token && token===obterToken()){
+      const pagina=qualidadeFilaV125;qualidadeFilaV125=null;
+      const alvos=pagina.filter(x=>{
+        const ts=Date.parse(x.quality_checked_at)||0;
+        const falha=qualidadeFalhasV125.get(x.id);
+        if(falha && Date.now()-falha.at<60000){const box=document.getElementById(`quality_${safeIdV21(x.id)}`);if(box && x.quality_score==null)box.textContent=falha.msg;return false;}
+        return x.id && (x.quality_score==null || x.quality_score==='' || !Number.isFinite(Number(x.quality_score)) || Date.now()-ts>21600000);
+      });
+      for(let i=0;i<alvos.length;i+=20){
+        if(qualidadeFilaV125 || token!==obterToken())break;
+        const lote=alvos.slice(i,i+20);
+        let resultados=[];
+        try{
+          const r=await fetch(`${RENDER_URL}/api/v101/anuncios/qualidade-lote`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:token},body:JSON.stringify({ids:lote.map(x=>x.id)}),signal:AbortSignal.timeout(120000)});
+          const d=await r.json();if(!r.ok)throw new Error(d.erro||`HTTP ${r.status}`);resultados=d.resultados||[];
+        }catch(e){resultados=lote.map(x=>({id:x.id,sucesso:false,erro:e.message}));}
+        if(token!==obterToken())break;
+        const alterados=[];
+        for(const x of lote){
+          const q=resultados.find(z=>String(z.id)===String(x.id));
+          const item=masterMapV32.get(String(x.id))||x;
+          const box=document.getElementById(`quality_${safeIdV21(x.id)}`);
+          if(q?.sucesso && q.score!=null && Number.isFinite(Number(q.score))){
+            const campos={quality_score:Number(q.score),quality_level:q.level||'',quality_pending_actions:Number(q.pending_actions||0),quality_calculated_at:q.calculated_at||null,quality_checked_at:new Date().toISOString()};
+            Object.assign(item,campos);Object.assign(x,campos);const local=cacheItens.find(z=>z.id===x.id);if(local)Object.assign(local,campos);
+            qualidadeFalhasV125.delete(x.id);alterados.push(item);if(box)box.innerHTML=qualidadeHtmlV101(item);
+          }else{
+            const msg=q?.status===404?'Qualidade ainda não calculada':q?.status===429?'Limite da API — tente novamente':q?.status===403?'Sem permissão na API':'Consulta indisponível';
+            qualidadeFalhasV125.set(x.id,{at:Date.now(),msg});if(box){if(item.quality_score==null)box.textContent=msg;box.title=String(q?.erro||msg);}
+          }
         }
+        if(alterados.length)try{await idbSalvarItensV32(alterados);}catch(e){console.warn('[QUALIDADE CACHE]',e.message);}
       }
-
-      if(q.sucesso){
-        item.quality_score=q.score;
-        item.quality_level=q.level||'';
-        item.quality_pending_actions=Number(q.pending_actions||0);
-        item.quality_calculated_at=q.calculated_at||null;
-      }
-      item.quality_checked_at=new Date().toISOString();
-      alterados.push(item);
-
-      const box=document.getElementById(`quality_${safeIdV21(id)}`);
-      if(box)box.innerHTML=q.sucesso?qualidadeHtmlV101(item):`<div class="text-[9px] text-slate-500">Não disponível</div>`;
     }
-
-    if(alterados.length){
-      masterAnunciosV32=[...masterMapV32.values()];
-      await idbSalvarItensV32(alterados);
-    }
-  }catch(e){
-    console.warn('[QUALIDADE V101]',e.message);
-  }finally{
-    qualidadePaginaEmCursoV101=false;
-  }
+  }finally{qualidadePaginaEmCursoV101=false;}
 }
 
 /* ---------------- Pausa em massa ---------------- */
@@ -19978,17 +19962,18 @@ document.addEventListener('DOMContentLoaded',()=>{
   processosServerTimerV103=setInterval(carregarJobsRecentesV103,5000);
 });
 
-async function custosV113(tipo){
+async function custosV113(tipo,{retomarAutomatico=false}={}){
  if(window.custosRodandoV113)throw new Error('Aguarde o processo de custos atual.');
  window.custosRodandoV113=true;
  const token=obterToken();
  let processed=0,failed=0,total=0,after='';
  try{
- const seller=await sellerAtivoV90(); const key='custos_v113_'+seller+'_'+tipo;
+ const seller=await sellerAtivoV90(); const key='custos_v126_'+seller+'_'+tipo;
  const saved=JSON.parse(localStorage.getItem(key)||'null');
  if(saved&&!saved.done){({processed,failed,total,after}=saved);}
+ await idbSalvarMetaV32({key:tipo==='precos'?'direct_price_v92':'direct_freight_v92',completed:false});
  while(true){
- if(window.automationShouldYieldV101?.())throw new Error('Pausado');
+ if(retomarAutomatico && window.automationShouldYieldV101?.())throw new Error('Pausado');
  let d;
  for(let n=0;n<4;n++){
  try{const r=await fetch(`${RENDER_URL}/api/v113/custos`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({tipo,after})});d=await r.json();if(!r.ok||!d.sucesso)throw new Error(d.erro||'Falha na consulta');break;}catch(e){d=null;if(n===3)throw e;await new Promise(r=>setTimeout(r,2000*(n+1)));}
@@ -19996,13 +19981,14 @@ async function custosV113(tipo){
  processed+=d.processed;failed+=d.failed;total=d.total;after=d.after;
  localStorage.setItem(key,JSON.stringify({processed,failed,total,after,done:d.done}));
  atualizarProgressoV26(tipo,{status:d.done?(failed?'error':'completed'):'running',atual:processed,total,mensagem:`${processed}/${total} · ${failed} falhas`});
- if(d.done){await v88CarregarGestaoLocal(gestaoPagina,{silencioso:true});if(failed)throw new Error(`${failed} consultas pendentes. Execute novamente para tentar recuperar.`);break;}
+ if(!d.done && tipo==='precos')await v88CarregarGestaoLocal(gestaoPagina,{silencioso:true}).catch(console.warn);
+ if(d.done){await idbSalvarMetaV32({key:tipo==='precos'?'direct_price_v92':'direct_freight_v92',completed:!failed,total,offset:processed,failed});await v88CarregarGestaoLocal(gestaoPagina,{silencioso:true});if(failed)throw new Error(`${failed} consultas pendentes. Execute novamente para tentar recuperar.`);break;}
  await new Promise(r=>setTimeout(r,150));
  }
  }catch(e){atualizarProgressoV26(tipo,{status:'queued',atual:processed,total,mensagem:e.message});throw e;}finally{window.custosRodandoV113=false;}
 }
-sincronizarPrecosDiretoV92=()=>custosV113('precos');
-sincronizarFretesDiretoV89=()=>custosV113('fretes');
+sincronizarPrecosDiretoV92=(opts)=>custosV113('precos',opts);
+sincronizarFretesDiretoV89=(opts)=>custosV113('fretes',opts);
 window.sincronizarPrecosApi=()=>custosV113('precos').catch(e=>console.warn(e));
 window.sincronizarFretesApi=()=>custosV113('fretes').catch(e=>console.warn(e));
 
@@ -20014,7 +20000,7 @@ async function excluirSkuV116(){
  if(exclusaoSkuV116||excluindoV117||selecionandoV118)return;
  const sku=String(gestaoBusca||'').trim(),status=String(gestaoStatusV76||''),token=obterToken();
  if(!sku||!token)return alert('Pesquise primeiro pelo SKU exato e clique em Buscar.');
- const btn=document.getElementById('excluir-sku-v116'),out=document.getElementById('excluir-sku-progresso-v116');
+ const btn=document.getElementById('excluir-sku-v116');
  exclusaoSkuV116=true;btn.disabled=true;
  let ok=0,fail=0;
  const call=async body=>{const r=await fetch(`${RENDER_URL}/api/v116/excluir-sku`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({sku,status,...body})});const d=await r.json();if(!r.ok)throw new Error(d.erro||`HTTP ${r.status}`);return d;};
@@ -20022,8 +20008,8 @@ async function excluirSkuV116(){
   const preview=await call({preview:true});const ids=preview.ids;
   if(!ids.length)return alert('Nenhum anúncio com SKU exato neste filtro.');
   if(prompt(`Exclusão definitiva de ${ids.length} anúncios com SKU ${sku}, situação ${status||'todas'}, inclusive anúncios com vendas. Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
-  const resultado=await executarExclusoesV119(ids,token,id=>call({ids:[id],confirm:true}),(o,f,p,l)=>{ok=o;fail=f;out.textContent=`${p}/${ids.length} · ${o} excluídos · ${f} falhas · lote ${l}`;});
-  alert(`${ok} excluídos; ${fail} falhas. Falhas permanecem para revisão.`);
+  const resultado=await executarExclusoesV119(ids,token,id=>call({ids:[id],confirm:true}),(o,f,p,l)=>{ok=o;fail=f;});
+  if(fail)alert(`${ok} excluídos; ${fail} falhas. Falhas permanecem para revisão.`);
  }catch(e){alert(`Interrompido: ${e.message}. ${ok} excluídos; ${fail} falhas.`);}
  finally{exclusaoSkuV116=false;btn.disabled=false;await v88CarregarGestaoLocal(1,{silencioso:true}).catch(console.warn);}
 }
@@ -20076,14 +20062,26 @@ async function excluirItensV117(ids){
  if(excluindoV117||exclusaoSkuV116||!ids.length)return;
  const token=obterToken();if(!token||token!==tokenSelecaoV117)return alert('Atualize a lista da conta antes de excluir.');
  if(prompt(`Excluir definitivamente ${ids.length} anúncio(s) selecionado(s), inclusive com vendas, no Mercado Livre? Digite EXCLUIR para confirmar.`)!=='EXCLUIR')return;
- excluindoV117=true;atualizarSelecaoV117();let ok=0,fail=0;const erros=[];const out=document.getElementById('progresso-v117');
- try{const resultado=await executarExclusoesV119(ids,token,async id=>{const r=await fetch(`${RENDER_URL}/api/v117/excluir-item`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({id,confirm:true})});const d=await r.json();if(!r.ok)throw new Error(`HTTP ${r.status}: ${d.erro||''}`);return d;},(o,f,p,l)=>{ok=o;fail=f;out.textContent=`${p}/${ids.length} · ${o} excluídos · ${f} falhas · lote ${l}`;});erros.push(...resultado.erros);
- alert(`${ok} excluídos; ${fail} falhas.\n${erros.slice(0,5).join('\n')}`);
+ excluindoV117=true;atualizarSelecaoV117();let ok=0,fail=0;const erros=[];
+ try{const resultado=await executarExclusoesV119(ids,token,async id=>{const r=await fetch(`${RENDER_URL}/api/v117/excluir-item`,{method:'POST',headers:{Authorization:token,'Content-Type':'application/json'},body:JSON.stringify({id,confirm:true})});const d=await r.json();if(!r.ok)throw new Error(`HTTP ${r.status}: ${d.erro||''}`);return d;},(o,f,p,l)=>{ok=o;fail=f;});erros.push(...resultado.erros);
+ if(fail)alert(`${ok} excluídos; ${fail} falhas.\n${erros.slice(0,5).join('\n')}`);
  }catch(e){alert(`Interrompido: ${e.message}. ${ok} excluídos; ${fail} falhas.`);}finally{excluindoV117=false;atualizarSelecaoV117();await v88CarregarGestaoLocal(1,{silencioso:true});}
 }
 
+// V124: ocultar o painel após sucesso, sem interferir em uma nova exclusão.
+let timerExclusaoV124=null;
+function limparPainelExclusaoV124(){
+ const painel=document.getElementById('exclusao-painel-v120');
+ painel.hidden=true;
+ document.getElementById('exclusao-info-v120').textContent='';
+ document.getElementById('exclusao-detalhe-v120').textContent='';
+ document.getElementById('exclusao-barra-v120').value=0;
+ processosLocaisV103.delete('local:exclusao_v120');
+ atualizarProcessCenterV103();
+}
 // V119: até 100 operações por lote, com redução adaptativa em caso de limite.
 async function executarExclusoesV119(ids, token, call, progress){
+ clearTimeout(timerExclusaoV124); timerExclusaoV124=null;
  let ok=0,fail=0,limite=100,emVoo=0; const erros=[];
  const mostrar=(status='running')=>{
   const total=ids.length, feitos=ok+fail, pct=Math.floor(feitos*100/Math.max(1,total));
@@ -20115,6 +20113,7 @@ async function executarExclusoesV119(ids, token, call, progress){
   if(limitado){limite=Math.max(5,Math.floor(limite/2));await sleep(10000);}else await sleep(0);
  }
  mostrar(fail?'failed':'completed');
+ if(!fail)timerExclusaoV124=setTimeout(()=>{timerExclusaoV124=null;limparPainelExclusaoV124();},5000);
  return {ok,fail,erros};
  }catch(e){emVoo=0;mostrar('failed');throw e;}
 }
