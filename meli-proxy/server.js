@@ -10090,7 +10090,7 @@ async function processarCriacaoMassaV36(job){
 }
 
 
-async function pausarUmItemV103(token,id){
+async function pausarUmItemV103(token,id,target){
     let ultimo=null;
 
     for(let tentativa=1;tentativa<=5;tentativa++){
@@ -10104,7 +10104,7 @@ async function pausarUmItemV103(token,id){
                     'Content-Type':'application/json',
                     Accept:'application/json'
                 },
-                body:JSON.stringify({status:'paused'})
+                body:JSON.stringify({status:target})
               }
             );
             const d=await jsonSeguro(r);
@@ -10165,6 +10165,9 @@ async function processarPausaMassaV103(job){
     if(!token)throw new Error('Token Mercado Livre indisponível para pausar anúncios.');
 
     const payload=job.payload||{};
+    const target=payload.target==='active'?'active':'paused';
+    const source=target==='active'?'paused':'active';
+    const acao=target==='active'?'Reativação':'Pausa';
     const mode=String(payload.mode||'all').toLowerCase();
     const value=String(payload.value||'').trim();
 
@@ -10173,7 +10176,7 @@ async function processarPausaMassaV103(job){
     }
 
     const paramsBase=[job.seller_id];
-    let where=`seller_id=$1 AND status='active'`;
+    let where=`seller_id=$1 AND status='${source}'`;
 
     if(mode==='sku'){
         paramsBase.push(value.toLowerCase());
@@ -10187,7 +10190,7 @@ async function processarPausaMassaV103(job){
       `SELECT COUNT(*)::int total FROM ml_items WHERE ${where}`,
       paramsBase
     );
-    const total=Number(totalR.rows[0]?.total||0);
+    const total=Number(job.progress_total||totalR.rows[0]?.total||0);
 
     let cursor=String(job.cursor||'');
     let processados=Number(job.processed||0);
@@ -10206,7 +10209,7 @@ async function processarPausaMassaV103(job){
       job.id,
       total,
       processados,
-      `Pausa em massa: ${processados.toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')} · concorrência ${concorrencia}`
+      `${acao} em massa: ${processados.toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')} · concorrência ${concorrencia}`
     ]);
 
     await registrarEventoJobV103(
@@ -10214,7 +10217,7 @@ async function processarPausaMassaV103(job){
       job.seller_id,
       'info',
       'pause_started',
-      'Pausa em massa iniciada.',
+      `${acao} em massa iniciada.`,
       {mode,value,total,concorrencia}
     );
 
@@ -10267,7 +10270,7 @@ async function processarPausaMassaV103(job){
         while(posicao<ids.length){
             const grupo=ids.slice(posicao,posicao+concorrencia);
             const respostas=await Promise.all(
-              grupo.map(id=>pausarUmItemV103(token,id))
+              grupo.map(id=>pausarUmItemV103(token,id,target))
             );
 
             let teve429=false;
@@ -10302,12 +10305,12 @@ async function processarPausaMassaV103(job){
         if(pausadosLote.length){
             await dbQuery(`
               UPDATE ml_items
-              SET status='paused',
+              SET status=$3, raw=COALESCE(raw,'{}'::jsonb)||jsonb_build_object('status',$3::text),
                   synced_at=NOW(),
                   ml_updated_at=COALESCE(ml_updated_at,NOW())
               WHERE seller_id=$1
                 AND item_id=ANY($2::text[])
-            `,[job.seller_id,pausadosLote]);
+            `,[job.seller_id,pausadosLote,target]);
         }
 
         cursor=String(ids[ids.length-1]||cursor);
@@ -10339,7 +10342,7 @@ async function processarPausaMassaV103(job){
           total,
           erros,
           JSON.stringify(result),
-          `Pausa em massa: ${processados.toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')} · ${sucessos.toLocaleString('pt-BR')} pausados · ${erros.toLocaleString('pt-BR')} falhas · concorrência ${concorrencia}`
+          `${acao} em massa: ${processados.toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')} · ${sucessos.toLocaleString('pt-BR')} alterados · ${erros.toLocaleString('pt-BR')} falhas · concorrência ${concorrencia}`
         ]);
 
         if(falhasLote.length){
@@ -10358,7 +10361,7 @@ async function processarPausaMassaV103(job){
 
     await dbQuery(`
       UPDATE ml_jobs SET
-        status='completed',
+        status=CASE WHEN $4::int>0 THEN 'failed' ELSE 'completed' END,
         processed=$2,
         progress_current=$3,
         progress_total=$3,
@@ -10380,7 +10383,7 @@ async function processarPausaMassaV103(job){
         mode,
         value
       }),
-      `Pausa concluída: ${sucessos.toLocaleString('pt-BR')} anúncio(s) pausado(s), ${erros.toLocaleString('pt-BR')} falha(s).`
+      `${acao} concluída: ${sucessos.toLocaleString('pt-BR')} anúncio(s) alterado(s), ${erros.toLocaleString('pt-BR')} falha(s).`
     ]);
 
     await registrarEventoJobV103(
@@ -10388,7 +10391,7 @@ async function processarPausaMassaV103(job){
       job.seller_id,
       'info',
       'pause_completed',
-      'Pausa em massa concluída.',
+      `${acao} em massa concluída.`,
       {success:sucessos,failed:erros,total}
     );
 }
@@ -10400,6 +10403,10 @@ app.post('/api/v103/anuncios/pausar-job',async(req,res)=>{
 
     try{
         const me=await usuarioML(token);
+        const target=req.body?.target||'paused';
+        if(!['active','paused'].includes(target))return respostaErro(res,400,'Status inválido.');
+        const source=target==='active'?'paused':'active';
+        const acao=target==='active'?'reativar':'pausar';
         const mode=String(req.body?.mode||'all').trim().toLowerCase();
         const value=String(req.body?.value||'').trim();
 
@@ -10414,7 +10421,7 @@ app.post('/api/v103/anuncios/pausar-job',async(req,res)=>{
         }
 
         const p=[me.id];
-        let where=`seller_id=$1 AND status='active'`;
+        let where=`seller_id=$1 AND status='${source}'`;
         if(mode==='sku'){
             p.push(value.toLowerCase());
             where+=` AND lower(COALESCE(sku,''))=$${p.length}`;
@@ -10430,7 +10437,7 @@ app.post('/api/v103/anuncios/pausar-job',async(req,res)=>{
         const total=Number(c.rows[0]?.total||0);
 
         if(!total){
-            return respostaErro(res,404,'Nenhum anúncio ativo corresponde a esse filtro.');
+            return respostaErro(res,404,'Nenhum anúncio elegível corresponde a esse filtro.');
         }
 
         const job=await criarJob(
@@ -10439,6 +10446,7 @@ app.post('/api/v103/anuncios/pausar-job',async(req,res)=>{
           {
             mode,
             value,
+            target,
             concurrency:8,
             created_from:'ml_hub_pro_v103'
           }
@@ -10453,7 +10461,7 @@ app.post('/api/v103/anuncios/pausar-job',async(req,res)=>{
         `,[
           job.id,
           total,
-          `Na fila para pausar ${total.toLocaleString('pt-BR')} anúncio(s).`
+          `Na fila para ${acao} ${total.toLocaleString('pt-BR')} anúncio(s).`
         ]);
 
         res.status(202).json({
