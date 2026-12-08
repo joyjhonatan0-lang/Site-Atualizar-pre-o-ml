@@ -17413,17 +17413,32 @@ app.post('/api/v113/custos',async(req,res)=>{
  const tipo=req.body?.tipo; if(!['precos','fretes'].includes(tipo))return respostaErro(res,400,'Tipo inválido');
  const after=String(req.body?.after||'');
  const count=await dbQuery('SELECT count(*)::int total FROM ml_items WHERE seller_id=$1',[seller]);
- const q=await dbQuery('SELECT item_id FROM ml_items WHERE seller_id=$1 AND item_id>$2 ORDER BY item_id LIMIT $3',[seller,after,tipo==='precos'?1000:20]);
+ const q=await dbQuery('SELECT item_id,raw,price,listing_type_id,category_id FROM ml_items WHERE seller_id=$1 AND item_id>$2 ORDER BY item_id LIMIT $3',[seller,after,1000]);
  const ids=q.rows.map(x=>String(x.item_id));
  if(!ids.length)return res.json({sucesso:true,total:count.rows[0].total,done:true,processed:0,failed:0,after});
- const bulk=await buscarItensBulkFreteRapido(token,ids,tipo==='precos'?8:2,false);
+ const rows=new Map(q.rows.map(r=>[String(r.item_id),r]));
  let failed=0; const fees=new Map(); const fretes=[]; const precos=[]; const erros=[];
- await mapLimitV21(ids,tipo==='precos'?12:2,async id=>{
+ await mapLimitV21(ids,12,async id=>{
  try{
- const item=bulk.mapa[id]; if(!item)throw new Error(bulk.falhas.get(id)||'Detalhes indisponíveis'); if(String(item.seller_id)!==String(seller))throw new Error('Anúncio sem confirmação de titularidade');
+ let item;
+ if(tipo==='precos'){
+ const row=rows.get(id), raw=row.raw||{};
+ if(String(raw.id)!==id||String(raw.seller_id)!==String(seller)||!raw.shipping)throw new Error('Contexto salvo incompleto; sincronize detalhes do anúncio');
+ let d;
+ for(let n=0;n<4;n++){
+ const r=await mlFetchFreteComTimeout(`${ML_API}/items/${encodeURIComponent(id)}/sale_price?context=channel_marketplace`,token,12000);
+ d=await jsonSeguro(r);
+ if(r.ok)break;
+ if(!deveRepetirFrete(r.status)||n===3)throw new Error(`Preço HTTP ${r.status}: ${formatarErroMercadoLivre(d)}`);
+ const h=r.headers.get('retry-after'); const wait=h?(Number.isFinite(Number(h))?Number(h)*1000:Date.parse(h)-Date.now()):0;
+ await esperarFrete(Math.max(500*2**n,Number.isFinite(wait)?wait:0));
+ }
+ if(d?.amount==null||!Number.isFinite(Number(d.amount))||Number(d.amount)<=0||!d.currency_id)throw new Error('Preço de venda indisponível');
+ item={...raw,price:Number(d.amount),currency_id:d.currency_id,listing_type_id:row.listing_type_id||raw.listing_type_id,category_id:row.category_id||raw.category_id};
+ }else { const row=rows.get(id),raw=row.raw||{}; if(String(raw.id)!==id||!raw.shipping||row.price==null||!Number.isFinite(Number(row.price))||Number(row.price)<=0)throw new Error('Contexto de frete salvo incompleto'); item={...raw,price:Number(row.price),listing_type_id:row.listing_type_id||raw.listing_type_id,category_id:row.category_id||raw.category_id}; }  if(String(item.seller_id)!==String(seller))throw new Error('Anúncio sem confirmação de titularidade');
  if(tipo==='precos'){
  const key=chaveComissaoDiretaV87(item);
- if(!fees.has(key))fees.set(key,consultarComissaoItemV28(item,token));
+ if(!fees.has(key))fees.set(key,consultarComissaoItemV28(item,token).catch(e=>{fees.delete(key);throw e;}));
  const fee=await fees.get(key);
  if(item.price==null||!Number.isFinite(Number(item.price)))throw new Error('Preço indisponível');
  precos.push({id,price:Number(item.price),fee:fee.sale_fee_amount,pct:fee.percentage_fee});
@@ -17436,11 +17451,11 @@ app.post('/api/v113/custos',async(req,res)=>{
  }
  }catch(e){failed++; erros.push({id,erro:String(e.message)});}
  });
- if(erros.length)console.warn('[CUSTOS V127]',tipo,failed,'falhas',JSON.stringify(erros.slice(0,5)));
+ if(erros.length)console.warn('[CUSTOS V129]',tipo,failed,'falhas',JSON.stringify(erros.slice(0,5)));
  if(failed===ids.length)return respostaErro(res,503,'Lote sem sucesso: '+(erros[0]?.erro||'Erro desconhecido'));
  if(precos.length)await dbQuery(`UPDATE ml_items m SET price=v.price,sale_fee=v.fee,commission_percentage=v.pct,commission_synced_at=NOW(),net_received=v.price-v.fee-m.shipping_cost,freight_synced_at=CASE WHEN m.price IS DISTINCT FROM v.price THEN NULL ELSE m.freight_synced_at END FROM jsonb_to_recordset($2::jsonb) AS v(id text,price numeric,fee numeric,pct numeric) WHERE m.seller_id=$1 AND m.item_id=v.id`,[seller,JSON.stringify(precos)]);
  if(tipo==='fretes'){if(fretes.length)await atualizarFretesDbLote(seller,fretes);if(erros.length)await marcarErrosFreteDbLote(seller,erros);}
- return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<(tipo==='precos'?1000:20),erros});
+ return res.json({sucesso:true,total:count.rows[0].total,processed:ids.length,failed,after:ids.at(-1),done:ids.length<(1000),erros});
  }catch(e){return respostaErro(res,503,e.message);}
 });
 
