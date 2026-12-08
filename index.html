@@ -2679,7 +2679,7 @@ button:disabled{opacity:.45!important}
 
                 <div id="sync-card-precos-v26" class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                     <div class="flex items-center justify-between gap-3">
-                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os + taxas &#183; lotes de 1.000 &#183; V126</div>
+                        <div class="text-[10px] font-black uppercase tracking-[.12em] text-blue-400">Pre&#231;os + taxas &#183; lotes de 1.000 &#183; V127</div>
                         <div id="sync-status-precos-v26" class="text-[10px] text-slate-500">Aguardando</div>
                     </div>
                     <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -19968,7 +19968,7 @@ async function custosV113(tipo,{retomarAutomatico=false}={}){
  const token=obterToken();
  let processed=0,failed=0,total=0,after='';
  try{
- const seller=await sellerAtivoV90(); const key='custos_v126_'+seller+'_'+tipo;
+ const seller=await sellerAtivoV90(); const key='custos_v127_'+seller+'_'+tipo;
  const saved=JSON.parse(localStorage.getItem(key)||'null');
  if(saved&&!saved.done){({processed,failed,total,after}=saved);}
  await idbSalvarMetaV32({key:tipo==='precos'?'direct_price_v92':'direct_freight_v92',completed:false});
