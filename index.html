@@ -2617,7 +2617,7 @@ button:disabled{opacity:.45!important}
                 </button>
 
                 <div class="flex gap-3 items-center text-xs text-slate-300" aria-live="polite"><span>Filtrados: <b id="total-filtro-v118" class="text-yellow-400">—</b></span><span>Selecionados: <b id="total-selecao-v118" class="text-emerald-400">0</b></span><span id="aviso-v118"></span></div><button id="selecionar-todos-v118" onclick="selecionarTodosV118()" class="text-[10px] bg-yellow-400 text-black px-3 py-2 rounded-lg font-black" disabled>Selecionar todos do SKU</button><button id="excluir-selecionados-v117" onclick="excluirItensV117([...selecionadosV117])" class="text-[10px] bg-red-700 px-3 py-2 rounded-lg text-white font-black" disabled>Excluir selecionados (0)</button><button onclick="selecionadosV117.clear(); atualizarSelecaoV117()" class="text-xs text-slate-300">Limpar seleção</button><button id="excluir-sku-v116" onclick="excluirSkuV116()" class="text-[10px] bg-red-700 hover:bg-red-600 px-3 py-2 rounded-lg text-white font-black">Excluir filtrados (SKU)</button>
-                <button onclick="abrirPausaMassaV101()" class="text-[10px] bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded-lg text-white font-black" title="Pausar anúncios ativos em massa por todos, SKU ou MLB">&#9208; Pausar em massa</button>
+                <button onclick="abrirStatusMassaV130('paused')" class="text-[10px] bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded-lg text-white font-black" title="Pausar anúncios ativos em massa por todos, SKU ou MLB">&#9208; Pausar em massa</button><button onclick="abrirStatusMassaV130('active')" class="text-[10px] bg-emerald-700 hover:bg-emerald-600 px-3 py-2 rounded-lg text-white font-black">Reativar em massa</button>
 
                 <div class="flex items-center gap-1 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-1">
                     <button id="auto-preco-iniciar-v101" onclick="iniciarAutomacaoPrecoV101()" class="text-[10px] bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 rounded-lg text-slate-950 font-black" title="Preços → fretes → atualização automática pela margem desejada">&#9654; Iniciar auto</button>
@@ -18432,7 +18432,7 @@ function nomeProcessoV103(tipo){
     precos:'Sincronização de preços',
     fretes:'Sincronização de fretes',
     price_update:'Atualização de preços',
-    pause_mass_v103:'Pausa em massa',
+    pause_mass_v103:'Alteração de status em massa',
     full_sync:'Sincronização da conta',
     price_sync:'Preços',
     freight_sync:'Fretes',
@@ -19858,7 +19858,7 @@ ajustarPausaMassaV101=async function(){
       <div class="mt-1">A seleção será feita no servidor, sem carregar todos os anúncios no navegador.</div>
       <div class="text-[9px] text-slate-600 mt-2">
         ${modo==='all'
-          ?'Todos os anúncios ativos serão processados em job com checkpoint.'
+          ?'Todos os anúncios elegíveis serão processados em job com checkpoint.'
           :valor
             ?`Filtro: ${escapeHtml(modo.toUpperCase())} = ${escapeHtml(valor)}`
             :'Informe o valor do filtro.'}
@@ -19879,8 +19879,8 @@ executarPausaMassaV101=async function(){
 
   if(!confirm(
     modo==='all'
-      ?'Criar um processo para pausar TODOS os anúncios ativos da conta? O job continuará no servidor mesmo se você navegar para outra tela.'
-      :`Criar um processo para pausar anúncios com ${modo.toUpperCase()} = ${valor}?`
+      ?`Criar um processo para ${statusMassaV130==='active'?'reativar TODOS os anúncios pausados':'pausar TODOS os anúncios ativos'} da conta?`
+      :`Criar um processo para ${statusMassaV130==='active'?'reativar':'pausar'} anúncios com ${modo.toUpperCase()} = ${valor}?`
   ))return;
 
   pausaMassaExecutandoV101=true;
@@ -19895,6 +19895,7 @@ executarPausaMassaV101=async function(){
         'Content-Type':'application/json'
       },
       body:JSON.stringify({
+        target:statusMassaV130,
         mode:modo,
         value:valor
       })
@@ -19908,6 +19909,7 @@ executarPausaMassaV101=async function(){
       'sucesso'
     );
 
+    pausaMassaExecutandoV101=false;
     fecharPausaMassaV101();
     document.getElementById('mlhub-process-center-v103')?.classList.remove('mlhub-collapsed-v103');
     await carregarJobsRecentesV103();
@@ -20116,6 +20118,23 @@ async function executarExclusoesV119(ids, token, call, progress){
  if(!fail)timerExclusaoV124=setTimeout(()=>{timerExclusaoV124=null;limparPainelExclusaoV124();},5000);
  return {ok,fail,erros};
  }catch(e){emVoo=0;mostrar('failed');throw e;}
+}
+</script>
+<script>
+let statusMassaV130='paused';
+function abrirStatusMassaV130(target){
+ if(pausaMassaExecutandoV101)return;
+ statusMassaV130=target;
+ const modal=document.getElementById('modal-pausa-massa-v101');
+ const active=target==='active';
+ modal.querySelector('h2').textContent=active?'Reativar anúncios pausados':'Pausar anúncios ativos';
+ modal.querySelector('p').textContent='Escolha todos os anúncios elegíveis, um SKU exato ou um MLB específico.';
+ modal.querySelector('h2').previousElementSibling.textContent=active?'Reativação em massa · V130':'Pausa em massa · V130';
+ document.querySelector('#pausa-modo-v101 option[value="all"]').textContent=active?'Todos os anúncios pausados':'Todos os anúncios ativos';
+ document.getElementById('pausa-executar-v101').textContent=active?'Reativar anúncios':'Pausar anúncios';
+ document.getElementById('pausa-modo-v101').value='all';
+ document.getElementById('pausa-valor-v101').value='';
+ abrirPausaMassaV101();
 }
 </script>
 </body>
